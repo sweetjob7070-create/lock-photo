@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-14
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -19,6 +19,7 @@ jobs:
         run: |
           python3 - <<'PY'
           import struct, zlib, pathlib
+          # Minimal PNG writer (stdlib only): gradient background, white card, barcode bars.
           W = H = 1024
           rows = []
           for y in range(H):
@@ -98,4 +99,4 @@ jobs:
           gh release delete latest --yes --cleanup-tag || true
           gh release create latest build/LockPhoto-unsigned.ipa \
             --title "LockPhoto unsigned IPA" \
-            --notes "Unsigned IPA built by GitHub Actions."
+            --notes "Unsigned IPA built by GitHub Actions. Sign and install with Sideloadly using your own Apple ID."
