@@ -23,13 +23,28 @@ enum SharedStore {
     }
 
     static var sharedImageURL: URL? {
-        for candidate in [resolvedAppGroupID, appGroupID] {
+        for candidate in [resolvedAppGroupID] + profileGroups() + [appGroupID] {
             if let url = FileManager.default
                 .containerURL(forSecurityApplicationGroupIdentifier: candidate) {
                 return url.appendingPathComponent(imageFileName)
             }
         }
         return nil
+    }
+
+    /// App Groups granted by the installed provisioning profile.
+    private static func profileGroups() -> [String] {
+        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+              let data = try? Data(contentsOf: url),
+              let start = data.range(of: Data("<?xml".utf8)),
+              let end = data.range(of: Data("</plist>".utf8), in: start.lowerBound..<data.endIndex)
+        else { return [] }
+        let xml = data.subdata(in: start.lowerBound..<end.upperBound)
+        guard let plist = try? PropertyListSerialization.propertyList(from: xml, format: nil) as? [String: Any],
+              let ents = plist["Entitlements"] as? [String: Any],
+              let groups = ents["com.apple.security.application-groups"] as? [String]
+        else { return [] }
+        return groups.filter { !$0.contains("*") }
     }
 
     static var localImageURL: URL {
