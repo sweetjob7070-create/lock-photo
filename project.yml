@@ -16,7 +16,7 @@ targets:
     info:
       path: LockPhoto/Info.plist
       properties:
-        CFBundleDisplayName: 鎖屏圖片
+        CFBundleDisplayName: LockPhoto
         NSSupportsLiveActivities: true
         NSPhotoLibraryAddUsageDescription: 用來把產生的鎖定畫面桌布儲存到照片
         UILaunchScreen: {}
@@ -49,7 +49,7 @@ targets:
     info:
       path: LockPhotoWidget/Info.plist
       properties:
-        CFBundleDisplayName: 鎖屏圖片小工具
+        CFBundleDisplayName: LockPhotoWidget
         NSExtension:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     entitlements:
