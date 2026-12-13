@@ -6,10 +6,30 @@ enum SharedStore {
     static let appGroupID = "group.tw.naicha.lockphoto"
     private static let imageFileName = "lock-image.jpg"
 
+    /// AltStore rewrites the granted App Group id (appending the team id)
+    /// and records the actual id in Info.plist under ALTAppGroups, on both
+    /// the app and the widget extension. Resolve that first, then fall back
+    /// to the literal id used in the entitlements.
+    static var resolvedAppGroupID: String {
+        if let groups = Bundle.main.object(forInfoDictionaryKey: "ALTAppGroups") as? [String],
+           let first = groups.first, !first.isEmpty {
+            return first
+        }
+        if let group = Bundle.main.object(forInfoDictionaryKey: "ALTAppGroups") as? String,
+           !group.isEmpty {
+            return group
+        }
+        return appGroupID
+    }
+
     static var sharedImageURL: URL? {
-        FileManager.default
-            .containerURL(forSecurityApplicationGroupIdentifier: appGroupID)?
-            .appendingPathComponent(imageFileName)
+        for candidate in [resolvedAppGroupID, appGroupID] {
+            if let url = FileManager.default
+                .containerURL(forSecurityApplicationGroupIdentifier: candidate) {
+                return url.appendingPathComponent(imageFileName)
+            }
+        }
+        return nil
     }
 
     static var localImageURL: URL {
