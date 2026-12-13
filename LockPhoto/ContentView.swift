@@ -122,3 +122,5 @@ struct ContentView_Previews: PreviewProvider {
         ContentView()
     }
 }
+
+// Simplified UI: lock card only.
