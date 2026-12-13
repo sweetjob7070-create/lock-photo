@@ -1,0 +1,69 @@
+name: LockPhoto
+options:
+  bundleIdPrefix: tw.naicha
+  deploymentTarget:
+    iOS: "17.0"
+targets:
+  LockPhoto:
+    type: application
+    platform: iOS
+    sources:
+      - LockPhoto
+      - Shared
+    dependencies:
+      - target: LockPhotoWidget
+        embed: true
+    info:
+      path: LockPhoto/Info.plist
+      properties:
+        CFBundleDisplayName: 鎖屏圖片
+        NSSupportsLiveActivities: true
+        NSPhotoLibraryAddUsageDescription: 用來把產生的鎖定畫面桌布儲存到照片
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+    entitlements:
+      path: LockPhoto/LockPhoto.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.tw.naicha.lockphoto
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: tw.naicha.lockphoto
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
+  LockPhotoWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - LockPhotoWidget
+      - Shared
+    info:
+      path: LockPhotoWidget/Info.plist
+      properties:
+        CFBundleDisplayName: 鎖屏圖片小工具
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: LockPhotoWidget/LockPhotoWidget.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.tw.naicha.lockphoto
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: tw.naicha.lockphoto.widget
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        APPLICATION_EXTENSION_API_ONLY: "YES"
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: ""
