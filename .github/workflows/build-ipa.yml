@@ -67,6 +67,13 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO
 
+      - name: Ad-hoc sign with entitlements
+        run: |
+          APP_PATH=$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -type d | head -n 1)
+          codesign --force --sign - --entitlements LockPhotoWidget/LockPhotoWidget.entitlements "$APP_PATH/PlugIns/LockPhotoWidget.appex"
+          codesign --force --sign - --entitlements LockPhoto/LockPhoto.entitlements "$APP_PATH"
+          codesign -d --entitlements - "$APP_PATH" 2>&1 | grep -A2 application-groups
+
       - name: Package .app as unsigned .ipa
         run: |
           APP_PATH=$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -type d | head -n 1)
@@ -91,4 +98,4 @@ jobs:
           gh release delete latest --yes --cleanup-tag || true
           gh release create latest build/LockPhoto-unsigned.ipa \
             --title "LockPhoto unsigned IPA" \
-            --notes "Unsigned IPA built by GitHub Actions. Sign and install with Sideloadly using your own Apple ID."
+            --notes "Unsigned IPA built by GitHub Actions."
