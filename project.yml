@@ -16,7 +16,7 @@ targets:
     info:
       path: LockPhoto/Info.plist
       properties:
-        CFBundleDisplayName: LockPhoto
+        CFBundleDisplayName: Noah Ark
         NSSupportsLiveActivities: true
         NSPhotoLibraryAddUsageDescription: 用來把產生的鎖定畫面桌布儲存到照片
         UILaunchScreen: {}

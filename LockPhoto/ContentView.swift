@@ -24,7 +24,7 @@ struct ContentView: View {
                 }
                 .padding()
             }
-            .navigationTitle("鎖屏圖片")
+            .navigationTitle("諾亞方舟")
             .onAppear {
                 image = SharedStore.loadImage()
             }
@@ -70,15 +70,12 @@ struct ContentView: View {
             Button {
                 Task { await startLockScreenOnlyCard() }
             } label: {
-                Label("只留鎖定卡 4 小時（動態島立即消失）", systemImage: "lock.rectangle.stack")
+                Label("圖片顯示4小時", systemImage: "lock.rectangle.stack")
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
             .disabled(image == nil)
 
-            Text("圖片會以大卡出現在鎖定畫面第五列，動態島不會留著；鎖定畫面大卡最多保留 4 小時，可用捷徑自動化定時重跑。")
-                .font(.footnote)
-                .foregroundStyle(.secondary)
         }
     }
 
