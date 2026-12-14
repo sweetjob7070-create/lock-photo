@@ -1,3 +1,4 @@
+---
 format_version: '13'
 default_step_lib_source: https://github.com/bitrise-io/bitrise-steplib.git
 project_type: ios
@@ -55,6 +56,10 @@ workflows:
             cd build && zip -qry LockPhoto-unsigned.ipa Payload && ls -lh LockPhoto-unsigned.ipa
             cp LockPhoto-unsigned.ipa "$BITRISE_DEPLOY_DIR/"
     - deploy-to-bitrise-io@2: {}
+    meta:
+      bitrise.io:
+        stack: osx-xcode-27.2.x
+        machine_type_id: g2.mac.large
 meta:
   bitrise.io:
     stack: osx-xcode-latest-stable
