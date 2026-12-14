@@ -1,0 +1,61 @@
+format_version: '13'
+default_step_lib_source: https://github.com/bitrise-io/bitrise-steplib.git
+project_type: ios
+workflows:
+  lockphoto-unsigned:
+    steps:
+    - script@1:
+        title: Generate app icon
+        inputs:
+        - content: |
+            #!/usr/bin/env bash
+            set -ex
+            python3 - <<'PY'
+            import struct, zlib, pathlib
+            W = H = 1024
+            rows = []
+            for y in range(H):
+                row = bytearray(); row.append(0); t = y / H
+                for x in range(W):
+                    r = int(41 + 160 * t); g = int(51 + 110 * t); b = int(97 + 60 * (1 - t))
+                    if 142 <= x <= 882 and 540 <= y <= 860:
+                        r = g = b = 255
+                        if 610 <= y <= 770 and 205 <= x <= 820 and (x // 18) % 2 == 0:
+                            r = g = b = 20
+                    row += bytes((r, g, b))
+                rows.append(bytes(row))
+            raw = b"".join(rows)
+            def chunk(tag, data):
+                return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+            png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b"")
+            p = pathlib.Path("LockPhoto/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png")
+            p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(png)
+            print("icon", len(png))
+            PY
+    - script@1:
+        title: Install XcodeGen and generate project
+        inputs:
+        - content: |
+            #!/usr/bin/env bash
+            set -ex
+            brew install xcodegen
+            xcodegen generate
+    - script@1:
+        title: Build, ad-hoc sign and package IPA
+        inputs:
+        - content: |
+            #!/usr/bin/env bash
+            set -ex
+            xcodebuild build -project LockPhoto.xcodeproj -scheme LockPhoto -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build/DerivedData CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO
+            APP_PATH=$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -type d | head -n 1)
+            codesign --force --sign - --entitlements LockPhotoWidget/LockPhotoWidget.entitlements "$APP_PATH/PlugIns/LockPhotoWidget.appex"
+            codesign --force --sign - --entitlements LockPhoto/LockPhoto.entitlements "$APP_PATH"
+            mkdir -p build/Payload
+            cp -R "$APP_PATH" build/Payload/
+            cd build && zip -qry LockPhoto-unsigned.ipa Payload && ls -lh LockPhoto-unsigned.ipa
+            cp LockPhoto-unsigned.ipa "$BITRISE_DEPLOY_DIR/"
+    - deploy-to-bitrise-io@2: {}
+meta:
+  bitrise.io:
+    stack: osx-xcode-latest-stable
+    machine_type_id: g2-m1.4core
