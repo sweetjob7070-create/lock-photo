@@ -58,8 +58,8 @@ workflows:
     - deploy-to-bitrise-io@2: {}
     meta:
       bitrise.io:
-        stack: osx-xcode-27.2.x
         machine_type_id: g2.mac.large
+        stack: osx-xcode-27.2.x
 meta:
   bitrise.io:
     stack: osx-xcode-latest-stable
