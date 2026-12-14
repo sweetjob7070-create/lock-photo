@@ -125,3 +125,5 @@ struct ContentView_Previews: PreviewProvider {
 
 // Simplified UI: lock card only.
 // build retry
+// morning retry
+// retry build
