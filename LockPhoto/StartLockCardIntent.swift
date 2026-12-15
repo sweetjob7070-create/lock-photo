@@ -6,7 +6,7 @@ import Foundation
 /// start the Live Activity from the background without opening the app,
 /// which is what makes a time-based automation possible.
 struct StartLockCardIntent: LiveActivityIntent {
-    static var title: LocalizedStringResource = "只留鎖定卡 4 小時"
+    static var title: LocalizedStringResource = "鎖屏顯示"
     static var description = IntentDescription(
         "在鎖定畫面顯示圖片大卡最多 4 小時，動態島不會留著。"
     )
@@ -24,10 +24,10 @@ struct LockPhotoShortcuts: AppShortcutsProvider {
         AppShortcut(
             intent: StartLockCardIntent(),
             phrases: [
-                "用 \(.applicationName) 只留鎖定卡",
-                "在 \(.applicationName) 顯示鎖定卡"
+                "用 \(.applicationName) 鎖屏顯示",
+                "在 \(.applicationName) 鎖屏顯示"
             ],
-            shortTitle: "只留鎖定卡 4 小時",
+            shortTitle: "鎖屏顯示",
             systemImageName: "lock.rectangle.stack"
         )
     }

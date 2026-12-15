@@ -7,6 +7,9 @@ struct ContentView: View {
     @State private var image: UIImage?
     @State private var statusMessage = ""
 
+    private let cream = Color(red: 253 / 255, green: 248 / 255, blue: 244 / 255) // #FDF8F4
+    private let pink = Color(red: 227 / 255, green: 109 / 255, blue: 133 / 255) // #E36D85
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -24,7 +27,11 @@ struct ContentView: View {
                 }
                 .padding()
             }
-            .navigationTitle("諾亞方舟")
+            .background(cream.ignoresSafeArea())
+            .navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(cream, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
             .onAppear {
                 image = SharedStore.loadImage()
             }
@@ -35,7 +42,11 @@ struct ContentView: View {
     }
 
     private var previewSection: some View {
-        GroupBox {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("要顯示的圖片", systemImage: "photo")
+                .font(.headline)
+                .foregroundStyle(.primary)
+
             if let image {
                 Image(uiImage: image)
                     .resizable()
@@ -52,31 +63,44 @@ struct ContentView: View {
                 }
                 .frame(maxWidth: .infinity, minHeight: 160)
             }
-        } label: {
-            Label("要顯示的圖片", systemImage: "photo")
+        }
+        .padding()
+        .background(cream)
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16)
+                .stroke(pink, lineWidth: 1.5)
         }
     }
 
     private var chooseSection: some View {
         PhotosPicker(selection: $selectedItem, matching: .images) {
             Label("從照片選擇圖片", systemImage: "photo.badge.plus")
+                .font(.headline)
+                .foregroundStyle(.white)
                 .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .background(pink)
+                .clipShape(Capsule())
+                .shadow(color: pink.opacity(0.45), radius: 12, x: 0, y: 8)
         }
-        .buttonStyle(.borderedProminent)
     }
 
     private var lockCardSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Button {
-                Task { await startLockScreenOnlyCard() }
-            } label: {
-                Label("圖片顯示4小時", systemImage: "lock.rectangle.stack")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(image == nil)
-
+        Button {
+            Task { await startLockScreenOnlyCard() }
+        } label: {
+            Label("圖片顯示4小時", systemImage: "lock.rectangle.stack")
+                .font(.headline)
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .background(pink)
+                .clipShape(Capsule())
+                .shadow(color: pink.opacity(0.45), radius: 12, x: 0, y: 8)
         }
+        .disabled(image == nil)
+        .opacity(image == nil ? 0.5 : 1)
     }
 
     private func loadPickedImage(_ item: PhotosPickerItem?) async {
@@ -107,7 +131,7 @@ struct ContentView: View {
     private func startLockScreenOnlyCard() async {
         do {
             try await LockCardService.startLockScreenOnlyCard()
-            statusMessage = "已設定：動態島不會留著，鎖定畫面大卡最多保留 4 小時。"
+            statusMessage = "已設定"
         } catch {
             statusMessage = "設定失敗：\(error.localizedDescription)"
         }
@@ -119,37 +143,3 @@ struct ContentView_Previews: PreviewProvider {
         ContentView()
     }
 }
-
-// Simplified UI: lock card only.
-// build retry
-// morning retry
-// retry build
-// retry now
-
-// queue 1797275075
-
-// queue extra 1 1797275138285639126
-
-// queue extra 2 1797275150045867452
-
-// queue extra 3 1797275162445289810
-
-// queue extra 4 1797275174151501730
-
-// queue extra 5 1797275186637985264
-
-// matrix queue 1 1797275402098422511
-
-// matrix queue 2 1797275415165507880
-
-// matrix queue 3 1797275427414783248
-
-// noah ark queue 1797278610
-
-// noah ark icon queue 1797278710
-
-// noah queue extra 1 1797278754529199150
-
-// noah queue extra 2 1797278768478058753
-
-// noah queue extra 3 1797278781661418338
