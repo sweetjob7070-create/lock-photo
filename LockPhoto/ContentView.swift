@@ -163,11 +163,11 @@ final class EventKitService: ObservableObject {
         }
     }
 
-    func reminder(withID id: String) -> EKReminder? {
+    func findReminder(withID id: String) -> EKReminder? {
         reminders.first { $0.calendarItemIdentifier == id }
     }
 
-    func event(withID id: String) -> EKEvent? {
+    func findEvent(withID id: String) -> EKEvent? {
         events.first { $0.calendarItemIdentifier == id }
     }
 
@@ -179,7 +179,7 @@ final class EventKitService: ObservableObject {
 
     func saveReminder(id: String?, title: String, notes: String, hasDue: Bool, dueDate: Date) async {
         let reminder: EKReminder
-        if let id, let existing = reminder(withID: id) {
+        if let id, let existing = findReminder(withID: id) {
             reminder = existing
         } else {
             reminder = EKReminder(eventStore: store)
@@ -213,7 +213,7 @@ final class EventKitService: ObservableObject {
 
     func saveEvent(id: String?, title: String, notes: String, start: Date, end: Date, isAllDay: Bool) async {
         let event: EKEvent
-        if let id, let existing = event(withID: id) {
+        if let id, let existing = findEvent(withID: id) {
             event = existing
         } else {
             event = EKEvent(eventStore: store)
@@ -646,7 +646,7 @@ struct ReminderEditorView: View {
                 PinkButtonLabel(title: "儲存到 Apple 提醒", systemImage: "checkmark")
             }
 
-            if let reminderID, let reminder = eventKit.reminder(withID: reminderID) {
+            if let reminderID, let reminder = eventKit.findReminder(withID: reminderID) {
                 Button {
                     Task {
                         await eventKit.deleteReminder(reminder)
@@ -667,7 +667,7 @@ struct ReminderEditorView: View {
         .padding()
         .background(Theme.cream.ignoresSafeArea())
         .onAppear {
-            if let reminderID, let reminder = eventKit.reminder(withID: reminderID) {
+            if let reminderID, let reminder = eventKit.findReminder(withID: reminderID) {
                 title = reminder.title ?? ""
                 notes = reminder.notes ?? ""
                 if let due = reminder.dueDateComponents?.date {
@@ -742,7 +742,7 @@ struct EventEditorView: View {
                     PinkButtonLabel(title: "儲存到 Apple 行事曆", systemImage: "checkmark")
                 }
 
-                if let eventID, let event = eventKit.event(withID: eventID) {
+                if let eventID, let event = eventKit.findEvent(withID: eventID) {
                     Button {
                         Task {
                             await eventKit.deleteEvent(event)
@@ -762,7 +762,7 @@ struct EventEditorView: View {
         }
         .background(Theme.cream.ignoresSafeArea())
         .onAppear {
-            if let eventID, let event = eventKit.event(withID: eventID) {
+            if let eventID, let event = eventKit.findEvent(withID: eventID) {
                 title = event.title ?? ""
                 notes = event.notes ?? ""
                 start = event.startDate
