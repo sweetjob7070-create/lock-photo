@@ -19,6 +19,9 @@ targets:
         CFBundleDisplayName: Noah Ark
         NSSupportsLiveActivities: true
         NSPhotoLibraryAddUsageDescription: 用來把產生的鎖定畫面桌布儲存到照片
+        NSFaceIDUsageDescription: 用 Face ID 解鎖日記
+        NSCalendarsFullAccessUsageDescription: 讀寫你的行事曆，讓諾亞方舟和 Apple 行事曆雙向同步
+        NSRemindersFullAccessUsageDescription: 讀寫你的提醒事項，讓諾亞方舟和 Apple 提醒雙向同步
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
