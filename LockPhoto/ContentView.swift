@@ -21,7 +21,9 @@ struct PinkButtonLabel: View {
 
     var body: some View {
         Label(title, systemImage: systemImage)
-            .font(.headline)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .font(.subheadline.bold())
             .foregroundStyle(Theme.cream)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 16)
@@ -36,7 +38,7 @@ struct PageTitle: View {
 
     var body: some View {
         Text(title)
-            .font(.headline)
+            .font(.subheadline.bold())
             .foregroundStyle(Theme.pink)
     }
 }
@@ -414,7 +416,7 @@ struct NotesView: View {
                     tab = item
                 } label: {
                     Text(item.rawValue)
-                        .font(.subheadline.bold())
+                        .font(.footnote.bold())
                         .foregroundStyle(tab == item ? Theme.cream : Theme.pink)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
@@ -434,7 +436,7 @@ struct NotesView: View {
                 VaultView()
             } label: {
                 Label("保險箱", systemImage: "lock.fill")
-                    .font(.headline)
+                    .font(.subheadline.bold())
                     .foregroundStyle(Theme.pink)
             }
             .listRowBackground(Theme.cream)
@@ -445,11 +447,11 @@ struct NotesView: View {
                 } label: {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(note.title.isEmpty ? "未命名記事" : note.title)
-                            .font(.headline)
+                            .font(.subheadline.bold())
                             .foregroundStyle(Theme.pink)
                         if !note.body.isEmpty {
                             Text(note.body)
-                                .font(.subheadline)
+                                .font(.footnote)
                                 .foregroundStyle(Theme.pink)
                                 .lineLimit(2)
                         }
@@ -479,7 +481,7 @@ struct NotesView: View {
                                 Task { await eventKit.toggleReminder(reminder) }
                             } label: {
                                 Image(systemName: reminder.isCompleted ? "checkmark.circle.fill" : "circle")
-                                    .font(.title3)
+                                    .font(.headline)
                                     .foregroundStyle(Theme.pink)
                             }
                             .buttonStyle(.plain)
@@ -489,17 +491,17 @@ struct NotesView: View {
                             } label: {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(reminder.title ?? "未命名提醒")
-                                        .font(.headline)
+                                        .font(.subheadline.bold())
                                         .foregroundStyle(Theme.pink)
                                         .strikethrough(reminder.isCompleted, color: Theme.pink)
                                     if let due = reminder.dueDateComponents?.date {
                                         Text(due, format: .dateTime.year().month().day().hour().minute())
-                                            .font(.subheadline)
+                                            .font(.footnote)
                                             .foregroundStyle(Theme.pink)
                                     }
                                     if let notes = reminder.notes, !notes.isEmpty {
                                         Text(notes)
-                                            .font(.subheadline)
+                                            .font(.footnote)
                                             .foregroundStyle(Theme.pink)
                                             .lineLimit(2)
                                     }
@@ -555,7 +557,7 @@ struct NotesView: View {
                 }
             } label: {
                 Text("到設定開啟權限")
-                    .font(.headline)
+                    .font(.subheadline.bold())
                     .foregroundStyle(Theme.pink)
             }
         }
@@ -604,7 +606,7 @@ struct NoteEditorView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             TextField("", text: $note.title, prompt: Text("標題").foregroundStyle(Theme.pink))
-                .font(.title3.bold())
+                .font(.headline)
                 .foregroundStyle(Theme.pink)
                 .padding()
                 .pinkBorderBox()
@@ -708,7 +710,7 @@ struct NoteEditorView: View {
     ) -> some View {
         Button(action: action) {
             Label(title, systemImage: systemImage)
-                .font(.subheadline.bold())
+                .font(.footnote.bold())
                 .foregroundStyle(Theme.pink)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 10)
@@ -778,15 +780,15 @@ struct CalculatorView: View {
     var body: some View {
         VStack(spacing: 16) {
             PageTitle(title: "計算機")
-                .font(.title3)
+                .font(.headline)
 
             VStack(alignment: .trailing, spacing: 8) {
                 Text(expression.isEmpty ? "0" : expression)
-                    .font(.title.bold())
+                    .font(.title2.bold())
                     .foregroundStyle(Theme.pink)
                     .lineLimit(2)
                 Text(resultText.isEmpty ? " " : "= \(resultText)")
-                    .font(.title3)
+                    .font(.headline)
                     .foregroundStyle(Theme.pink)
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -800,7 +802,7 @@ struct CalculatorView: View {
                             tap(key)
                         } label: {
                             Text(key)
-                                .font(.title2.bold())
+                                .font(.title3.bold())
                                 .foregroundStyle(Theme.pink)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 16)
@@ -816,7 +818,7 @@ struct CalculatorView: View {
                     resultText = ""
                 } label: {
                     Text("清除")
-                        .font(.headline)
+                        .font(.subheadline.bold())
                         .foregroundStyle(Theme.pink)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 14)
@@ -826,7 +828,7 @@ struct CalculatorView: View {
                     calculate()
                 } label: {
                     Text("=")
-                        .font(.headline)
+                        .font(.subheadline.bold())
                         .foregroundStyle(Theme.cream)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 14)
@@ -853,7 +855,7 @@ struct CalculatorView: View {
                 }
             } label: {
                 Text("只貼結果")
-                    .font(.headline)
+                    .font(.subheadline.bold())
                     .foregroundStyle(Theme.pink)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
@@ -1114,19 +1116,19 @@ struct LinkPreviewCard: View {
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                 } else {
                     Image(systemName: "link")
-                        .font(.title2)
+                        .font(.title3)
                         .foregroundStyle(Theme.pink)
                         .frame(width: 72, height: 72)
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text(preview?.title ?? "\(domainName)連結")
-                        .font(.subheadline.bold())
+                        .font(.footnote.bold())
                         .foregroundStyle(Theme.pink)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
                     Text("\(domainName)連結 · \(url.host ?? "")")
-                        .font(.caption)
+                        .font(.caption2)
                         .foregroundStyle(Theme.pink)
                 }
                 Spacer()
@@ -1162,11 +1164,11 @@ struct VaultView: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(note.title.isEmpty ? "未命名記事" : note.title)
-                                    .font(.headline)
+                                    .font(.subheadline.bold())
                                     .foregroundStyle(Theme.pink)
                                 if !note.body.isEmpty {
                                     Text(note.body)
-                                        .font(.subheadline)
+                                        .font(.footnote)
                                         .foregroundStyle(Theme.pink)
                                         .lineLimit(2)
                                 }
@@ -1230,7 +1232,7 @@ struct VaultView: View {
     }
 }
 
-// MARK: - 行事曆日曆視圖（週一為第一天，6 週浮動日曆）
+// MARK: - 行事曆日曆視圖（週一為第一天，5 週浮動日曆）
 
 struct EventsCalendarView: View {
     @ObservedObject var eventKit: EventKitService
@@ -1256,7 +1258,8 @@ struct EventsCalendarView: View {
             byAdding: .day, value: -offsetFromMonday, to: today
         ) ?? today
         let firstDay = calendar.date(byAdding: .day, value: -7, to: thisMonday) ?? thisMonday
-        return (0..<42).compactMap {
+        // 只列 5 排（例如 2026/12/18 時列到隔月 10 號那排為止）
+        return (0..<35).compactMap {
             calendar.date(byAdding: .day, value: $0, to: firstDay)
         }
     }
@@ -1285,14 +1288,14 @@ struct EventsCalendarView: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(event.startDate, format: .dateTime.hour().minute())
-                                    .font(.subheadline)
+                                    .font(.footnote)
                                     .foregroundStyle(Theme.pink)
                                 Text(event.title ?? "未命名行程")
-                                    .font(.headline)
+                                    .font(.subheadline.bold())
                                     .foregroundStyle(Theme.pink)
                                 if let notes = event.notes, !notes.isEmpty {
                                     Text(notes)
-                                        .font(.subheadline)
+                                        .font(.footnote)
                                         .foregroundStyle(Theme.pink)
                                         .lineLimit(2)
                                 }
@@ -1325,14 +1328,14 @@ struct EventsCalendarView: View {
         let month = calendar.component(.month, from: today)
 
         return VStack(spacing: 10) {
-            Text("\(year)年\(month)月")
-                .font(.headline)
+            Text("\(String(year))年\(month)月")
+                .font(.subheadline.bold())
                 .foregroundStyle(Theme.pink)
 
             HStack(spacing: 0) {
                 ForEach(["一", "二", "三", "四", "五", "六", "日"], id: \.self) { weekday in
                     Text(weekday)
-                        .font(.caption.bold())
+                        .font(.caption2.bold())
                         .foregroundStyle(Theme.pink)
                         .frame(maxWidth: .infinity)
                 }
@@ -1356,7 +1359,7 @@ struct EventsCalendarView: View {
                     } label: {
                         VStack(spacing: 2) {
                             Text("\(calendar.component(.day, from: day))")
-                                .font(.body)
+                                .font(.subheadline)
                                 .foregroundStyle(isToday ? Theme.cream : Theme.pink)
                             Circle()
                                 .fill(hasEvent ? (isToday ? Theme.cream : Theme.pink) : Color.clear)
@@ -1417,19 +1420,17 @@ struct BilingualDateTimePicker: View {
         Button {
             showingPicker = true
         } label: {
-            HStack {
+            HStack(spacing: 8) {
                 Text(title)
+                    .font(.footnote.bold())
                     .foregroundStyle(Theme.pink)
+                    .lineLimit(1)
                 Spacer()
-                VStack(alignment: .trailing, spacing: 2) {
-                    Text(dateText)
-                        .foregroundStyle(Theme.pink)
-                    if showsTime {
-                        Text(timeText)
-                            .font(.subheadline.monospacedDigit())
-                            .foregroundStyle(Theme.pink)
-                    }
-                }
+                Text(showsTime ? "\(dateText)  \(timeText)" : dateText)
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(Theme.pink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
             }
             .padding()
             .pinkBorderBox()
@@ -1445,9 +1446,7 @@ struct BilingualDateTimeSheet: View {
     let showsTime: Bool
     @Environment(\.dismiss) private var dismiss
 
-    @State private var year: Int
-    @State private var month: Int
-    @State private var day: Int
+    @State private var pickedDay: Date
     @State private var hour: Int
     @State private var minute: Int
     @State private var second: Int
@@ -1457,79 +1456,72 @@ struct BilingualDateTimeSheet: View {
         self.showsTime = showsTime
         let calendar = Calendar.current
         let value = date.wrappedValue
-        _year = State(initialValue: calendar.component(.year, from: value))
-        _month = State(initialValue: calendar.component(.month, from: value))
-        _day = State(initialValue: calendar.component(.day, from: value))
+        _pickedDay = State(initialValue: calendar.startOfDay(for: value))
         _hour = State(initialValue: calendar.component(.hour, from: value))
         _minute = State(initialValue: calendar.component(.minute, from: value))
         _second = State(initialValue: calendar.component(.second, from: value))
     }
 
-    private var monthNames: [(zh: String, en: String)] {
-        [("1月", "January"), ("2月", "February"), ("3月", "March"), ("4月", "April"),
-         ("5月", "May"), ("6月", "June"), ("7月", "July"), ("8月", "August"),
-         ("9月", "September"), ("10月", "October"), ("11月", "November"), ("12月", "December")]
-    }
-
-    private var dayCount: Int {
+    private var summaryText: String {
         let calendar = Calendar.current
-        guard let first = calendar.date(from: DateComponents(year: year, month: month, day: 1)),
-              let range = calendar.range(of: .day, in: .month, for: first) else {
-            return 31
-        }
-        return range.count
+        let year = calendar.component(.year, from: pickedDay)
+        let month = calendar.component(.month, from: pickedDay)
+        let day = calendar.component(.day, from: pickedDay)
+        let monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                          "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        return "\(year)年\(month)月\(day)日  \(monthNames[month - 1]) \(day), \(year)"
     }
 
     var body: some View {
-        VStack(spacing: 16) {
-            PageTitle(title: "選擇日期\(showsTime ? "時間" : "")")
-                .font(.title3)
+        ScrollView {
+            VStack(spacing: 12) {
+                PageTitle(title: "選擇日期\(showsTime ? "時間" : "")")
 
-            HStack(spacing: 0) {
-                wheel(title: "年 Year", selection: $year, values: Array(2020...2040)) { "\($0)" }
-                wheel(title: "月 Month", selection: $month, values: Array(1...12)) {
-                    "\(monthNames[$0 - 1].en) \(monthNames[$0 - 1].zh)"
-                }
-                wheel(title: "日 Day", selection: $day, values: Array(1...dayCount)) { "\($0)" }
-            }
-            .frame(height: 170)
+                DatePicker("", selection: $pickedDay, displayedComponents: .date)
+                    .datePickerStyle(.graphical)
+                    .environment(\.locale, Locale(identifier: "en_US"))
+                    .tint(Theme.pink)
+                    .labelsHidden()
 
-            if showsTime {
-                HStack(spacing: 0) {
-                    wheel(title: "時 Hour", selection: $hour, values: Array(0...23)) {
-                        String(format: "%02d", $0)
+                Text(summaryText)
+                    .font(.footnote.bold())
+                    .foregroundStyle(Theme.pink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+
+                if showsTime {
+                    HStack(spacing: 0) {
+                        wheel(title: "時 Hour", selection: $hour, values: Array(0...23)) {
+                            String(format: "%02d", $0)
+                        }
+                        wheel(title: "分 Minute", selection: $minute, values: Array(0...59)) {
+                            String(format: "%02d", $0)
+                        }
+                        wheel(title: "秒 Second", selection: $second, values: Array(0...59)) {
+                            String(format: "%02d", $0)
+                        }
                     }
-                    wheel(title: "分 Minute", selection: $minute, values: Array(0...59)) {
-                        String(format: "%02d", $0)
-                    }
-                    wheel(title: "秒 Second", selection: $second, values: Array(0...59)) {
-                        String(format: "%02d", $0)
-                    }
+                    .frame(height: 130)
                 }
-                .frame(height: 170)
-            }
 
-            Button {
-                let calendar = Calendar.current
-                let safeDay = min(day, dayCount)
-                if let picked = calendar.date(from: DateComponents(
-                    year: year, month: month, day: safeDay,
-                    hour: showsTime ? hour : 0,
-                    minute: showsTime ? minute : 0,
-                    second: showsTime ? second : 0
-                )) {
-                    date = picked
+                Button {
+                    let calendar = Calendar.current
+                    var components = calendar.dateComponents([.year, .month, .day], from: pickedDay)
+                    components.hour = showsTime ? hour : 0
+                    components.minute = showsTime ? minute : 0
+                    components.second = showsTime ? second : 0
+                    if let picked = calendar.date(from: components) {
+                        date = picked
+                    }
+                    dismiss()
+                } label: {
+                    PinkButtonLabel(title: "確定", systemImage: "checkmark")
                 }
-                dismiss()
-            } label: {
-                PinkButtonLabel(title: "確定", systemImage: "checkmark")
             }
-
-            Spacer()
+            .padding()
         }
-        .padding()
         .background(Theme.cream.ignoresSafeArea())
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.large])
     }
 
     private func wheel(
@@ -1540,8 +1532,10 @@ struct BilingualDateTimeSheet: View {
     ) -> some View {
         VStack(spacing: 4) {
             Text(title)
-                .font(.caption.bold())
+                .font(.caption2.bold())
                 .foregroundStyle(Theme.pink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
             Picker(title, selection: selection) {
                 ForEach(values, id: \.self) { value in
                     Text(label(value))
@@ -1569,10 +1563,10 @@ struct ReminderEditorView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             PageTitle(title: reminderID == nil ? "新增提醒" : "編輯提醒")
-                .font(.title3)
+                .font(.headline)
 
             TextField("提醒標題", text: $title)
-                .font(.title3.bold())
+                .font(.headline)
                 .foregroundStyle(Theme.pink)
                 .padding()
                 .pinkBorderBox()
@@ -1617,7 +1611,7 @@ struct ReminderEditorView: View {
                     }
                 } label: {
                     Text("刪除這則提醒")
-                        .font(.headline)
+                        .font(.subheadline.bold())
                         .foregroundStyle(Theme.pink)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 14)
@@ -1656,10 +1650,10 @@ struct EventEditorView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 PageTitle(title: eventID == nil ? "新增行程" : "編輯行程")
-                    .font(.title3)
+                    .font(.headline)
 
                 TextField("行程標題", text: $title)
-                    .font(.title3.bold())
+                    .font(.headline)
                     .foregroundStyle(Theme.pink)
                     .padding()
                     .pinkBorderBox()
@@ -1705,7 +1699,7 @@ struct EventEditorView: View {
                         }
                     } label: {
                         Text("刪除這則行程")
-                            .font(.headline)
+                            .font(.subheadline.bold())
                             .foregroundStyle(Theme.pink)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 14)
@@ -1781,19 +1775,19 @@ struct DiaryLockView: View {
 
             if isSetup || showPINEntry {
                 Text(isSetup ? "第一次使用，先設定\(name)密碼" : "輸入\(name)密碼")
-                    .font(.headline)
+                    .font(.subheadline.bold())
                     .foregroundStyle(Theme.pink)
 
                 if isSetup {
                     Text("自己另外設一組，至少 4 個數字。之後也可以用 Face ID 解鎖。")
-                        .font(.subheadline)
+                        .font(.footnote)
                         .foregroundStyle(Theme.pink)
                         .multilineTextAlignment(.center)
                 }
 
                 SecureField("", text: $pin, prompt: Text("\(name)密碼").foregroundStyle(Theme.pink))
                     .keyboardType(.numberPad)
-                    .font(.title3)
+                    .font(.headline)
                     .foregroundStyle(Theme.pink)
                     .multilineTextAlignment(.center)
                     .padding()
@@ -1809,7 +1803,7 @@ struct DiaryLockView: View {
                 if isSetup {
                     SecureField("", text: $confirmPIN, prompt: Text("再輸入一次").foregroundStyle(Theme.pink))
                         .keyboardType(.numberPad)
-                        .font(.title3)
+                        .font(.headline)
                         .foregroundStyle(Theme.pink)
                         .multilineTextAlignment(.center)
                         .padding()
@@ -1817,7 +1811,7 @@ struct DiaryLockView: View {
 
                     if !message.isEmpty {
                         Text(message)
-                            .font(.subheadline)
+                            .font(.footnote)
                             .foregroundStyle(Theme.pink)
                     }
 
@@ -1833,7 +1827,7 @@ struct DiaryLockView: View {
                         authenticateWithFaceID()
                     } label: {
                         Label("用 Face ID 解鎖", systemImage: "faceid")
-                            .font(.headline)
+                            .font(.subheadline.bold())
                             .foregroundStyle(Theme.pink)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 14)
@@ -1913,11 +1907,11 @@ struct ChangePINView: View {
     var body: some View {
         VStack(spacing: 20) {
             PageTitle(title: "更換\(name)密碼")
-                .font(.title3)
+                .font(.headline)
 
             SecureField("新密碼，至少 4 個數字", text: $pin)
                 .keyboardType(.numberPad)
-                .font(.title3)
+                .font(.headline)
                 .foregroundStyle(Theme.pink)
                 .multilineTextAlignment(.center)
                 .padding()
@@ -1925,7 +1919,7 @@ struct ChangePINView: View {
 
             SecureField("再輸入一次", text: $confirmPIN)
                 .keyboardType(.numberPad)
-                .font(.title3)
+                .font(.headline)
                 .foregroundStyle(Theme.pink)
                 .multilineTextAlignment(.center)
                 .padding()
@@ -1933,7 +1927,7 @@ struct ChangePINView: View {
 
             if !message.isEmpty {
                 Text(message)
-                    .font(.subheadline)
+                    .font(.footnote)
                     .foregroundStyle(Theme.pink)
             }
 
@@ -2112,6 +2106,24 @@ struct SeasonBook: Identifiable, Equatable {
         return "民國\(startYear - 1911)年(\(Self.zodiacName(startYear)))\(startMonth)月~\(endYear - 1911)年(\(Self.zodiacName(endYear)))\(endMonth)月"
     }
 
+    var coverLines: [String] {
+        let calendar = Calendar.current
+        let startYear = calendar.component(.year, from: start)
+        let startMonth = calendar.component(.month, from: start)
+        let endYear = calendar.component(.year, from: lastDay)
+        let endMonth = calendar.component(.month, from: lastDay)
+        return [
+            "西元",
+            "\(startYear)年\(String(format: "%02d", startMonth))月",
+            "~",
+            "\(endYear)年\(String(format: "%02d", endMonth))月",
+            "民國",
+            "\(startYear - 1911)年(\(Self.zodiacName(startYear)))\(String(format: "%02d", startMonth))月",
+            "~",
+            "\(endYear - 1911)年(\(Self.zodiacName(endYear)))\(String(format: "%02d", endMonth))月"
+        ]
+    }
+
     static func zodiacName(_ year: Int) -> String {
         let names = ["猴", "雞", "狗", "豬", "鼠", "牛", "虎", "兔", "龍", "蛇", "馬", "羊"]
         return names[((year % 12) + 12) % 12]
@@ -2272,26 +2284,28 @@ struct BookCoverView: View {
             Rectangle()
                 .fill(Theme.cream.opacity(0.35))
                 .frame(width: 10)
-            VStack(spacing: 14) {
+            VStack(spacing: 6) {
                 Text(book.title)
-                    .font(.system(size: 40, weight: .bold))
+                    .font(.system(size: 34, weight: .bold))
                     .foregroundStyle(Theme.cream)
-                Text(book.westernRange)
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.cream)
-                    .multilineTextAlignment(.center)
-                Text(book.rocRange)
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.cream)
-                    .multilineTextAlignment(.center)
+                Spacer().frame(height: 10)
+                ForEach(Array(book.coverLines.enumerated()), id: \.offset) { _, line in
+                    Text(line)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.cream)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                }
+                Spacer().frame(height: 10)
                 Text(book.zodiacEmoji)
-                    .font(.system(size: 72))
+                    .font(.system(size: 56))
                 Spacer()
                 Text(String(book.coverYear))
-                    .font(.title3.bold())
+                    .font(.headline)
                     .foregroundStyle(Theme.cream)
             }
-            .padding(.vertical, 28)
+            .padding(.vertical, 24)
             .padding(.horizontal, 16)
             .frame(maxWidth: .infinity)
         }
@@ -2324,7 +2338,7 @@ struct DiaryBookView: View {
     let book: SeasonBook
     let onBack: () -> Void
 
-    @State private var showingCalendar = true
+    @State private var showingCalendar = false
     @State private var selectedDay: Date
 
     init(store: DiaryStore, book: SeasonBook, onBack: @escaping () -> Void) {
@@ -2369,12 +2383,12 @@ struct DiaryBookView: View {
                     onBack()
                 } label: {
                     Label("書櫃", systemImage: "chevron.left")
-                        .font(.headline)
+                        .font(.subheadline.bold())
                         .foregroundStyle(Theme.pink)
                 }
                 Spacer()
                 Text(book.title)
-                    .font(.headline)
+                    .font(.subheadline.bold())
                     .foregroundStyle(Theme.pink)
                 Spacer()
                 Button {
@@ -2426,7 +2440,7 @@ struct DiaryBookView: View {
     private func modeButton(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.headline)
+                .font(.subheadline.bold())
                 .foregroundStyle(isSelected ? Theme.cream : Theme.pink)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 10)
@@ -2476,14 +2490,14 @@ struct DiaryCalendarView: View {
         let today = calendar.startOfDay(for: Date())
 
         return VStack(spacing: 10) {
-            Text("\(year)年\(monthNumber)月")
-                .font(.headline)
+            Text("\(String(year))年\(monthNumber)月")
+                .font(.subheadline.bold())
                 .foregroundStyle(Theme.pink)
 
             HStack(spacing: 0) {
                 ForEach(["日", "一", "二", "三", "四", "五", "六"], id: \.self) { weekday in
                     Text(weekday)
-                        .font(.caption)
+                        .font(.caption2)
                         .foregroundStyle(Theme.pink)
                         .frame(maxWidth: .infinity)
                 }
@@ -2512,7 +2526,7 @@ struct DiaryCalendarView: View {
                     } label: {
                         VStack(spacing: 2) {
                             Text("\(dayNumber)")
-                                .font(.body)
+                                .font(.subheadline)
                                 .foregroundStyle(isToday ? Theme.cream : Theme.pink)
                             Circle()
                                 .fill(hasContent ? (isToday ? Theme.cream : Theme.pink) : Color.clear)
@@ -2561,7 +2575,7 @@ struct DiaryPageView: View {
         if !isSelected {
             VStack(spacing: 12) {
                 Text(dayText)
-                    .font(.headline)
+                    .font(.subheadline.bold())
                     .foregroundStyle(Theme.pink)
                 Spacer()
             }
@@ -2597,11 +2611,11 @@ struct DiaryPageView: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
                 Text(dayText)
-                    .font(.title3.bold())
+                    .font(.headline)
                     .foregroundStyle(Theme.pink)
                 Spacer()
                 Text(timeText)
-                    .font(.headline.monospacedDigit())
+                    .font(.subheadline.monospacedDigit())
                     .foregroundStyle(Theme.pink)
                 Button {
                     if isBookmarked {
@@ -2654,7 +2668,7 @@ struct DiaryPageView: View {
                 showingPhotoPicker = true
             } label: {
                 Label("加入照片", systemImage: "photo.badge.plus")
-                    .font(.headline)
+                    .font(.subheadline.bold())
                     .foregroundStyle(Theme.pink)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 12)
@@ -2958,15 +2972,15 @@ struct ExpenseView: View {
                             HStack {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(item.category + (item.note.isEmpty ? "" : " · \(item.note)"))
-                                        .font(.headline)
+                                        .font(.subheadline.bold())
                                         .foregroundStyle(Theme.pink)
                                     Text(item.date, format: .dateTime.year().month().day().hour().minute().second())
-                                        .font(.subheadline)
+                                        .font(.footnote)
                                         .foregroundStyle(Theme.pink)
                                 }
                                 Spacer()
                                 Text("\(item.isIncome ? "+" : "-")\(formatAmount(item.amount))")
-                                    .font(.headline)
+                                    .font(.subheadline.bold())
                                     .foregroundStyle(Theme.pink)
                             }
                         }
@@ -3006,10 +3020,10 @@ struct ExpenseView: View {
     private func summaryCard(title: String, amount: Double) -> some View {
         VStack(spacing: 6) {
             Text(title)
-                .font(.caption)
+                .font(.caption2)
                 .foregroundStyle(Theme.pink)
             Text(formatAmount(amount))
-                .font(.headline)
+                .font(.subheadline.bold())
                 .foregroundStyle(Theme.pink)
         }
         .frame(maxWidth: .infinity)
@@ -3053,7 +3067,7 @@ struct ExpenseEditorView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 PageTitle(title: item == nil ? "新增一筆" : "編輯一筆")
-                    .font(.title3)
+                    .font(.headline)
 
                 HStack(spacing: 12) {
                     typeButton(title: "支出", selected: !isIncome) { isIncome = false }
@@ -3062,7 +3076,7 @@ struct ExpenseEditorView: View {
 
                 TextField("", text: $amountText, prompt: Text("金額").foregroundStyle(Theme.pink))
                     .keyboardType(.decimalPad)
-                    .font(.title3.bold())
+                    .font(.headline)
                     .foregroundStyle(Theme.pink)
                     .padding()
                     .pinkBorderBox()
@@ -3073,7 +3087,7 @@ struct ExpenseEditorView: View {
                             category = name
                         } label: {
                             Text(name)
-                                .font(.subheadline.bold())
+                                .font(.footnote.bold())
                                 .foregroundStyle(category == name ? Theme.cream : Theme.pink)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 10)
@@ -3115,7 +3129,7 @@ struct ExpenseEditorView: View {
     private func typeButton(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.headline)
+                .font(.subheadline.bold())
                 .foregroundStyle(selected ? Theme.cream : Theme.pink)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)
@@ -3205,7 +3219,7 @@ struct ShoppingListView: View {
                         selectedCategory = category
                     } label: {
                         Text(category)
-                            .font(.subheadline.bold())
+                            .font(.footnote.bold())
                             .foregroundStyle(selectedCategory == category ? Theme.cream : Theme.pink)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
@@ -3232,7 +3246,7 @@ struct ShoppingListView: View {
                     addItem()
                 } label: {
                     Image(systemName: "plus")
-                        .font(.headline)
+                        .font(.subheadline.bold())
                         .foregroundStyle(Theme.cream)
                         .padding(16)
                         .background(Theme.pink)
@@ -3244,14 +3258,14 @@ struct ShoppingListView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     Text("重複")
-                        .font(.subheadline.bold())
+                        .font(.footnote.bold())
                         .foregroundStyle(Theme.pink)
                     ForEach(repeatOptions, id: \.self) { option in
                         Button {
                             selectedRepeat = option
                         } label: {
                             Text(option == "不重複" ? option : "每\(option)")
-                                .font(.subheadline.bold())
+                                .font(.footnote.bold())
                                 .foregroundStyle(selectedRepeat == option ? Theme.cream : Theme.pink)
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 8)
@@ -3277,18 +3291,18 @@ struct ShoppingListView: View {
                                 toggle(item)
                             } label: {
                                 Image(systemName: item.isBought ? "checkmark.circle.fill" : "circle")
-                                    .font(.title3)
+                                    .font(.headline)
                                     .foregroundStyle(Theme.pink)
                             }
                             .buttonStyle(.plain)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(item.name)
-                                    .font(.headline)
+                                    .font(.subheadline.bold())
                                     .foregroundStyle(Theme.pink)
                                     .strikethrough(item.isBought, color: Theme.pink)
                                 if item.repeatFrequency != "不重複" {
                                     Text(repeatText(item))
-                                        .font(.caption)
+                                        .font(.caption2)
                                         .foregroundStyle(Theme.pink)
                                 }
                             }
@@ -3313,7 +3327,7 @@ struct ShoppingListView: View {
                         store.items.removeAll { $0.isBought && $0.category == selectedCategory }
                     } label: {
                         Text("清除已買的")
-                            .font(.headline)
+                            .font(.subheadline.bold())
                             .foregroundStyle(Theme.pink)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 12)
@@ -3448,11 +3462,11 @@ struct InventoryView: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     HStack(spacing: 8) {
                                         Text(item.name)
-                                            .font(.headline)
+                                            .font(.subheadline.bold())
                                             .foregroundStyle(Theme.pink)
                                         if item.quantity <= item.lowThreshold {
                                             Text("快沒了")
-                                                .font(.caption.bold())
+                                                .font(.caption2.bold())
                                                 .foregroundStyle(Theme.cream)
                                                 .padding(.horizontal, 8)
                                                 .padding(.vertical, 3)
@@ -3462,7 +3476,7 @@ struct InventoryView: View {
                                     }
                                     if let expiry = item.expiryDate {
                                         Text("到期 \(expiry, format: .dateTime.year().month().day())")
-                                            .font(.subheadline)
+                                            .font(.footnote)
                                             .foregroundStyle(Theme.pink)
                                     }
                                 }
@@ -3474,13 +3488,13 @@ struct InventoryView: View {
                                 changeQuantity(item, by: -1)
                             } label: {
                                 Image(systemName: "minus.circle")
-                                    .font(.title3)
+                                    .font(.headline)
                                     .foregroundStyle(Theme.pink)
                             }
                             .buttonStyle(.plain)
 
                             Text("\(item.quantity)\(item.unit)")
-                                .font(.headline)
+                                .font(.subheadline.bold())
                                 .foregroundStyle(Theme.pink)
                                 .frame(minWidth: 52)
 
@@ -3488,7 +3502,7 @@ struct InventoryView: View {
                                 changeQuantity(item, by: 1)
                             } label: {
                                 Image(systemName: "plus.circle")
-                                    .font(.title3)
+                                    .font(.headline)
                                     .foregroundStyle(Theme.pink)
                             }
                             .buttonStyle(.plain)
@@ -3559,10 +3573,10 @@ struct InventoryEditorView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 PageTitle(title: item == nil ? "新增庫存" : "編輯庫存")
-                    .font(.title3)
+                    .font(.headline)
 
                 TextField("", text: $name, prompt: Text("名稱，例如：衛生紙").foregroundStyle(Theme.pink))
-                    .font(.title3.bold())
+                    .font(.headline)
                     .foregroundStyle(Theme.pink)
                     .padding()
                     .pinkBorderBox()
@@ -3725,11 +3739,11 @@ struct PeriodView: View {
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("開始 \(record.startDate, format: .dateTime.year().month().day())")
-                                    .font(.headline)
+                                    .font(.subheadline.bold())
                                     .foregroundStyle(Theme.pink)
                                 if let end = record.endDate {
                                     Text("結束 \(end, format: .dateTime.year().month().day())")
-                                        .font(.subheadline)
+                                        .font(.footnote)
                                         .foregroundStyle(Theme.pink)
                                 }
                             }
@@ -3793,14 +3807,14 @@ struct PeriodView: View {
                 ).day ?? 0
 
                 Text("下次預估 \(next, format: .dateTime.year().month().day())（\(daysLeft >= 0 ? "還有 \(daysLeft) 天" : "已過 \(abs(daysLeft)) 天")）")
-                    .font(.headline)
+                    .font(.subheadline.bold())
                     .foregroundStyle(Theme.pink)
                 Text("平均週期 \(String(format: "%.1f", averageCycle)) 天（共 \(cycleGaps.count) 個樣本）· 平均經期 \(averageLength) 天")
                     .foregroundStyle(Theme.pink)
                 Text("排卵日推估 \(ovulation, format: .dateTime.month().day()) · 易孕期 \(fertileStart, format: .dateTime.month().day()) ~ \(fertileEnd, format: .dateTime.month().day())")
                     .foregroundStyle(Theme.pink)
                 Text("推算僅供參考，不能當作避孕或醫療依據")
-                    .font(.caption)
+                    .font(.caption2)
                     .foregroundStyle(Theme.pink)
             } else {
                 Text("記錄第一次開始日後，這裡會推算下次日期")
@@ -3945,7 +3959,7 @@ struct PeriodEditorView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             PageTitle(title: record == nil ? "新增紀錄" : "編輯紀錄")
-                .font(.title3)
+                .font(.headline)
 
             BilingualDateTimePicker(title: "開始日", date: $startDate, showsTime: false)
 
@@ -3993,7 +4007,7 @@ struct CarrierView: View {
 
                 if !statusMessage.isEmpty {
                     Text(statusMessage)
-                        .font(.footnote)
+                        .font(.caption)
                         .foregroundStyle(Theme.pink)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -4012,7 +4026,7 @@ struct CarrierView: View {
     private var previewSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             Label("要顯示的圖片", systemImage: "photo")
-                .font(.headline)
+                .font(.subheadline.bold())
                 .foregroundStyle(Theme.pink)
 
             if let image {
