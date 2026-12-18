@@ -37,8 +37,9 @@ enum LockCardService {
             content: content,
             pushType: nil
         )
-        // Give the system a moment to register the card before ending it.
-        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        // Give the system a brief moment to register the card before ending
+        // it. Kept short so the Dynamic Island black block only flashes.
+        try? await Task.sleep(nanoseconds: 250_000_000)
         await activity.end(
             content,
             dismissalPolicy: .after(Date().addingTimeInterval(4 * 60 * 60))

@@ -101,7 +101,9 @@ struct LockImageLiveActivity: Widget {
         } dynamicIsland: { _ in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.center) {
-                    EmptyView()
+                    Text(Date(), style: .time)
+                        .font(.title2.weight(.semibold))
+                        .foregroundStyle(.white)
                 }
             } compactLeading: {
                 EmptyView()

@@ -19,9 +19,12 @@ targets:
         CFBundleDisplayName: Noah Ark
         NSSupportsLiveActivities: true
         NSPhotoLibraryAddUsageDescription: 用來把產生的鎖定畫面桌布儲存到照片
+        NSPhotoLibraryUsageDescription: 從照片加入圖片到日記，包括原況照片
         NSFaceIDUsageDescription: 用 Face ID 解鎖日記
         NSCalendarsFullAccessUsageDescription: 讀寫你的行事曆，讓諾亞方舟和 Apple 行事曆雙向同步
         NSRemindersFullAccessUsageDescription: 讀寫你的提醒事項，讓諾亞方舟和 Apple 提醒雙向同步
+        NSHealthShareUsageDescription: 讀取健康裡的經期紀錄，和姨媽來了雙向同步
+        NSHealthUpdateUsageDescription: 把姨媽來了的經期紀錄寫回健康
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
@@ -33,6 +36,7 @@ targets:
       properties:
         com.apple.security.application-groups:
           - group.tw.naicha.lockphoto
+        com.apple.developer.healthkit: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: tw.naicha.lockphoto

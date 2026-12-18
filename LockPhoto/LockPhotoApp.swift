@@ -11,13 +11,14 @@ struct LockPhotoApp: App {
 
 struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
+    @ObservedObject private var diaryLockState = DiaryLockState.shared
 
     var body: some View {
         ZStack {
             ContentView()
 
             // 上滑到 App 背景作業畫面時遮住內容，不讓資訊被看見
-            if scenePhase != .active {
+            if scenePhase != .active && !diaryLockState.isAuthenticating {
                 ZStack {
                     Color(red: 253 / 255, green: 248 / 255, blue: 244 / 255)
                         .ignoresSafeArea()
