@@ -73,7 +73,8 @@ extension View {
 struct ContentView: View {
     var body: some View {
         NavigationStack {
-            ScrollView {
+            VStack(spacing: 0) {
+                Spacer()
                 VStack(spacing: 24) {
                     NavigationLink {
                         PeriodView()
@@ -117,13 +118,11 @@ struct ContentView: View {
                         PinkButtonLabel(title: "載具條碼", systemImage: "barcode.viewfinder")
                     }
                 }
-                .padding()
+                .padding(.horizontal)
+                Spacer()
             }
             .background(Theme.cream.ignoresSafeArea())
-            .navigationTitle("")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(Theme.cream, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
+            .toolbar(.hidden, for: .navigationBar)
         }
         .tint(Theme.pink)
     }
