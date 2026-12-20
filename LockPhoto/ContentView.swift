@@ -5,6 +5,7 @@ import LocalAuthentication
 import Photos
 import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 import WidgetKit
 
 // 配色規則：
@@ -117,6 +118,12 @@ struct ContentView: View {
                     } label: {
                         PinkButtonLabel(title: "載具條碼", systemImage: "barcode.viewfinder")
                     }
+
+                    NavigationLink {
+                        BackupView()
+                    } label: {
+                        PinkButtonLabel(title: "備份", systemImage: "externaldrive")
+                    }
                 }
                 .padding(.horizontal)
                 Spacer()
@@ -126,6 +133,152 @@ struct ContentView: View {
         }
         .tint(Theme.pink)
     }
+}
+
+// MARK: - 備份匯出 / 匯入
+
+struct BackupFile: Codable {
+    var defaults: [String: Data]
+    var strings: [String: String]
+    var bookmark: Double?
+    var files: [String: Data]
+    var carrierImage: Data?
+}
+
+struct BackupView: View {
+    @State private var status = ""
+    @State private var exportURL: URL?
+    @State private var showImporter = false
+
+    private let dataKeys = ["noah.notes.v1", "noah.vault.v1", "noah.diary.v1", "noah.expenses.v1", "noah.shopping.v1", "noah.inventory.v1", "noah.period.v1"]
+    private let stringKeys = ["noah.diary.pin.hash", "noah.diary.pin.salt", "noah.vault.pin.hash", "noah.vault.pin.salt"]
+
+    var body: some View {
+        VStack(spacing: 24) {
+            Text("備份包含今日片段、保險箱、時光手帳記事、天天記帳、購物清單、庫存盤點、姨媽來了、載具圖片和密碼。存到 iCloud 雲碟，換安裝方式後再匯入。")
+                .font(.subheadline)
+                .foregroundStyle(Theme.pink)
+            Button {
+                authenticate { exportBackup() }
+            } label: {
+                PinkButtonLabel(title: "匯出備份", systemImage: "square.and.arrow.up")
+            }
+            Button {
+                authenticate { showImporter = true }
+            } label: {
+                PinkButtonLabel(title: "匯入備份", systemImage: "square.and.arrow.down")
+            }
+            if !status.isEmpty {
+                Text(status).font(.subheadline).foregroundStyle(Theme.pink)
+            }
+            Spacer()
+        }
+        .padding()
+        .creamPage(title: "備份")
+        .sheet(item: $exportURL) { url in
+            ShareSheet(items: [url])
+        }
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json]) { result in
+            switch result {
+            case .success(let url): importBackup(from: url)
+            case .failure: status = "匯入失敗"
+            }
+        }
+    }
+
+    private func authenticate(_ action: @escaping () -> Void) {
+        let context = LAContext()
+        var error: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) else {
+            action(); return
+        }
+        DiaryLockState.shared.isAuthenticating = true
+        context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: "確認是你本人再備份") { success, _ in
+            DispatchQueue.main.async {
+                DiaryLockState.shared.isAuthenticating = false
+                if success { action() } else { status = "Face ID 沒通過" }
+            }
+        }
+    }
+
+    private func exportBackup() {
+        var defaults: [String: Data] = [:]
+        for key in dataKeys {
+            if let data = UserDefaults.standard.data(forKey: key) { defaults[key] = data }
+        }
+        var strings: [String: String] = [:]
+        for key in stringKeys {
+            if let value = UserDefaults.standard.string(forKey: key) { strings[key] = value }
+        }
+        var files: [String: Data] = [:]
+        if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
+            let folder = docs.appendingPathComponent("DiaryImages", isDirectory: true)
+            if let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) {
+                for name in names {
+                    if let data = try? Data(contentsOf: folder.appendingPathComponent(name)) {
+                        files[name] = data
+                    }
+                }
+            }
+        }
+        var carrier: Data?
+        if let url = SharedStore.sharedImageURL {
+            carrier = try? Data(contentsOf: url)
+        }
+        let bookmarkValue = UserDefaults.standard.double(forKey: "noah.diary.bookmark")
+        let backup = BackupFile(defaults: defaults, strings: strings, bookmark: bookmarkValue == 0 ? nil : bookmarkValue, files: files, carrierImage: carrier)
+        do {
+            let data = try JSONEncoder().encode(backup)
+            let formatter = DateFormatter()
+            formatter.dateFormat = "yyyyMMdd-HHmm"
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("NoahArk-backup-\(formatter.string(from: Date())).json")
+            try data.write(to: url, options: .atomic)
+            exportURL = url
+            status = "備份檔做好了，存到 iCloud 雲碟"
+        } catch {
+            status = "匯出失敗"
+        }
+    }
+
+    private func importBackup(from url: URL) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try Data(contentsOf: url)
+            let backup = try JSONDecoder().decode(BackupFile.self, from: data)
+            for (key, value) in backup.defaults { UserDefaults.standard.set(value, forKey: key) }
+            for (key, value) in backup.strings { UserDefaults.standard.set(value, forKey: key) }
+            if let bookmark = backup.bookmark {
+                UserDefaults.standard.set(bookmark, forKey: "noah.diary.bookmark")
+            }
+            if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
+                let folder = docs.appendingPathComponent("DiaryImages", isDirectory: true)
+                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                for (name, fileData) in backup.files {
+                    try? fileData.write(to: folder.appendingPathComponent(name), options: .atomic)
+                }
+            }
+            if let carrier = backup.carrierImage, let image = UIImage(data: carrier) {
+                _ = SharedStore.save(image)
+                WidgetCenter.shared.reloadAllTimelines()
+            }
+            status = "匯入完成，重新打開 App 看資料"
+        } catch {
+            status = "匯入失敗，檔案不對"
+        }
+    }
+}
+
+extension URL: @retroactive Identifiable {
+    public var id: String { absoluteString }
+}
+
+struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
 // MARK: - Apple 提醒 / 行事曆同步
