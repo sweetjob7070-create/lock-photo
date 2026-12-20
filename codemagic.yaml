@@ -98,54 +98,18 @@ workflows:
       - name: Set up signing
         script: |
           keychain initialize
+          for PID in $(app-store-connect profiles list --json --type IOS_APP_ADHOC | python3 -c 'import json,sys; d=json.load(sys.stdin); items=d if isinstance(d,list) else d.get("data",[]); print(" ".join(i["id"] for i in items if "lockphoto" in str(i).lower()))'); do app-store-connect profiles delete "$PID" --ignore-not-found || true; done
           app-store-connect fetch-signing-files tw.naicha.lockphoto --type IOS_APP_ADHOC --create --delete-stale-profiles
           app-store-connect fetch-signing-files tw.naicha.lockphoto.widget --type IOS_APP_ADHOC --create --delete-stale-profiles
           keychain add-certificates
           xcode-project use-profiles --project LockPhoto.xcodeproj
       - name: Build signed IPA
         script: |
-          set -e
-          python3 - << 'PYEOF'
-          import os,base64
-          k=os.environ['APP_STORE_CONNECT_PRIVATE_KEY'].strip()
-          print('KEYMETA len',len(k),'lines',k.count(chr(10)),'begin',k.startswith('-----'),'spaces',k.count(' '))
-          if '\\n' in k: k=k.replace('\\n','\n')
-          if 'BEGIN' not in k:
-              body=''.join(k.split())
-              try:
-                  dec=base64.b64decode(body).decode()
-                  k=dec if 'BEGIN' in dec else '-----BEGIN PRIVATE KEY-----\n'+'\n'.join(body[i:i+64] for i in range(0,len(body),64))+'\n-----END PRIVATE KEY-----'
-              except Exception:
-                  k='-----BEGIN PRIVATE KEY-----\n'+body+'\n-----END PRIVATE KEY-----'
-          open('/tmp/AuthKey.p8','w').write(k if k.endswith('\n') else k+'\n')
-          PYEOF
-          xcodebuild archive \
-            -project LockPhoto.xcodeproj -scheme LockPhoto -configuration Release \
-            -destination 'generic/platform=iOS' \
-            -archivePath build/LockPhoto.xcarchive \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath /tmp/AuthKey.p8 \
-            -authenticationKeyID "$APP_STORE_CONNECT_KEY_IDENTIFIER" \
-            -authenticationKeyIssuerID "$APP_STORE_CONNECT_ISSUER_ID" \
-            CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM=28FF4TQSWK
-          cat > /tmp/ExportOptions.plist << 'PLIST'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0"><dict>
-          <key>method</key><string>release-testing</string>
-          <key>signingStyle</key><string>automatic</string>
-          <key>teamID</key><string>28FF4TQSWK</string>
-          <key>manageAppVersionAndBuildNumber</key><false/>
-          </dict></plist>
-          PLIST
-          xcodebuild -exportArchive \
-            -archivePath build/LockPhoto.xcarchive \
-            -exportPath build/ios/ipa \
-            -exportOptionsPlist /tmp/ExportOptions.plist \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath /tmp/AuthKey.p8 \
-            -authenticationKeyID "$APP_STORE_CONNECT_KEY_IDENTIFIER" \
-            -authenticationKeyIssuerID "$APP_STORE_CONNECT_ISSUER_ID"
+          xcode-project use-profiles --project LockPhoto.xcodeproj
+          xcode-project build-ipa \
+            --project LockPhoto.xcodeproj \
+            --scheme LockPhoto \
+            --export-options-plist "$HOME/export_options.plist" --disable-xcpretty
           ls -lh build/ios/ipa/
     artifacts:
       - build/ios/ipa/*.ipa
