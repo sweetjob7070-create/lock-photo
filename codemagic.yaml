@@ -88,7 +88,7 @@ workflows:
           ensure_id() {
             BID="$1"; shift
             app-store-connect bundle-ids create "$BID" --platform IOS || true
-            RID=$(app-store-connect --json bundle-ids list --bundle-id-identifier "$BID" --strict-match-identifier | python3 -c 'import json,sys; d=json.load(sys.stdin); items=d if isinstance(d,list) else d.get("data",d.get("items",[])); print(items[0]["id"])')
+            RID=$(app-store-connect bundle-ids list --json --bundle-id-identifier "$BID" --strict-match-identifier | python3 -c 'import json,sys; d=json.load(sys.stdin); items=d if isinstance(d,list) else d.get("data",d.get("items",[])); print(items[0]["id"])')
             echo "$BID resource $RID"
             app-store-connect bundle-ids enable-capabilities "$RID" --capability "$@" || true
             app-store-connect bundle-ids capabilities "$RID" || true
