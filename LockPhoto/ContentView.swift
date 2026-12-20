@@ -17,6 +17,46 @@ import WidgetKit
 enum Theme {
     static let cream = Color(red: 253 / 255, green: 248 / 255, blue: 244 / 255) // #FDF8F4
     static let pink = Color(red: 227 / 255, green: 109 / 255, blue: 133 / 255) // #E36D85
+
+    static func hex(_ value: UInt32) -> Color {
+        Color(
+            red: Double((value >> 16) & 0xFF) / 255,
+            green: Double((value >> 8) & 0xFF) / 255,
+            blue: Double(value & 0xFF) / 255
+        )
+    }
+
+    // 手寫體（iOS 內建手札體，中英文都套用；缺字時系統自動補）
+    static func handwriting(size: CGFloat, bold: Bool = false) -> Font {
+        .custom(bold ? "HannotateTC-W7" : "HannotateTC-W5", size: size)
+    }
+}
+
+// 全 App 日期格式：「2026.12.20 Dec 20」（不加尾巴年份、年份不加千分位）
+enum NoahDate {
+    static let monthShort = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                             "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    static let monthFull = ["January", "February", "March", "April", "May", "June",
+                            "July", "August", "September", "October", "November", "December"]
+
+    static func text(_ date: Date) -> String {
+        let calendar = Calendar.current
+        let year = calendar.component(.year, from: date)
+        let month = calendar.component(.month, from: date)
+        let day = calendar.component(.day, from: date)
+        return String(format: "%04d.%02d.%02d %@ %d", year, month, day, monthShort[month - 1], day)
+    }
+
+    static func textWithTime(_ date: Date, seconds: Bool = false) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = seconds ? "HH:mm:ss" : "HH:mm"
+        return "\(text(date)) \(formatter.string(from: date))"
+    }
+
+    // 「12 December 2026」「01 January 2027」
+    static func monthTitle(year: Int, month: Int) -> String {
+        String(format: "%02d %@ %04d", month, monthFull[month - 1], year)
+    }
 }
 
 struct PinkButtonLabel: View {
@@ -50,6 +90,7 @@ struct PageTitle: View {
 extension View {
     func creamPage(title: String) -> some View {
         self
+            .preferredColorScheme(.light)
             .background(Theme.cream.ignoresSafeArea())
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
@@ -142,23 +183,27 @@ struct ContentView: View {
                 }
                 .padding(.horizontal)
                 Spacer()
+                // 備份小鈕獨立一列，和載具條碼按鈕分開，不重疊、不突兀
+                HStack {
+                    Spacer()
+                    NavigationLink {
+                        BackupView()
+                    } label: {
+                        Image(systemName: "externaldrive")
+                            .font(.subheadline.bold())
+                            .foregroundStyle(Theme.cream)
+                            .frame(width: 44, height: 44)
+                            .background(Theme.pink)
+                            .clipShape(Circle())
+                            .shadow(color: Theme.pink.opacity(0.45), radius: 8, x: 0, y: 4)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .padding(.bottom, 16)
             }
             .background(Theme.cream.ignoresSafeArea())
-            .overlay(alignment: .bottomTrailing) {
-                NavigationLink {
-                    BackupView()
-                } label: {
-                    Image(systemName: "externaldrive")
-                        .font(.subheadline.bold())
-                        .foregroundStyle(Theme.cream)
-                        .frame(width: 44, height: 44)
-                        .background(Theme.pink)
-                        .clipShape(Circle())
-                        .shadow(color: Theme.pink.opacity(0.45), radius: 8, x: 0, y: 4)
-                }
-                .padding(.trailing, 20)
-                .padding(.bottom, 12)
-            }
+            .preferredColorScheme(.light)
             .toolbar(.hidden, for: .navigationBar)
         }
         .tint(Theme.pink)
@@ -487,6 +532,7 @@ final class EventKitService: ObservableObject {
             let end = Date().addingTimeInterval(365 * 24 * 60 * 60)
             let predicate = store.predicateForEvents(withStart: start, end: end, calendars: nil)
             events = store.events(matching: predicate).sorted { $0.startDate < $1.startDate }
+            await MilestoneCalendarSync.importFromApple()
         }
     }
 
@@ -666,6 +712,9 @@ struct NotesView: View {
     @State private var showingNewReminder = false
     @State private var editingEventID: String?
     @State private var showingNewEvent = false
+    @State private var showingNewMilestone = false
+    @State private var showingEventKindChoice = false
+    @State private var editingMilestone: MilestoneItem?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -692,7 +741,7 @@ struct NotesView: View {
                     case .reminders:
                         showingNewReminder = true
                     case .events:
-                        showingNewEvent = true
+                        showingEventKindChoice = true
                     }
                 } label: {
                     Image(systemName: "plus")
@@ -712,8 +761,19 @@ struct NotesView: View {
         )) { item in
             ReminderEditorView(eventKit: eventKit, reminderID: item.value)
         }
+        .confirmationDialog("新增什麼？", isPresented: $showingEventKindChoice, titleVisibility: .visible) {
+            Button("新增行程") { showingNewEvent = true }
+            Button("新增紀念日・倒數日") { showingNewMilestone = true }
+            Button("取消", role: .cancel) {}
+        }
         .sheet(isPresented: $showingNewEvent) {
             EventEditorView(eventKit: eventKit, eventID: nil)
+        }
+        .sheet(isPresented: $showingNewMilestone) {
+            MilestoneEditorView(item: nil, defaultDay: Date())
+        }
+        .sheet(item: $editingMilestone) { item in
+            MilestoneEditorView(item: item, defaultDay: item.date)
         }
         .sheet(item: Binding(
             get: { editingEventID.map { IdentifiedString(value: $0) } },
@@ -809,7 +869,7 @@ struct NotesView: View {
                                         .foregroundStyle(Theme.pink)
                                         .strikethrough(reminder.isCompleted, color: Theme.pink)
                                     if let due = reminder.dueDateComponents?.date {
-                                        Text(due, format: .dateTime.year().month().day().hour().minute())
+                                        Text(NoahDate.textWithTime(due))
                                             .font(.footnote)
                                             .foregroundStyle(Theme.pink)
                                     }
@@ -850,7 +910,13 @@ struct NotesView: View {
                 permissionView(text: "還沒有允許讀取 Apple 行事曆。按下面的按鈕允許後，這裡就會自動顯示你的行程，在這裡新增、修改、刪除也會同步回 Apple 行事曆。")
             } else {
                 EventsCalendarView(eventKit: eventKit) { eventID in
-                    editingEventID = eventID
+                    if let event = eventKit.findEvent(withID: eventID),
+                       let parsed = MilestoneCalendarSync.parse(event),
+                       let local = MilestoneStore.shared.items.first(where: { $0.id == parsed.id }) {
+                        editingMilestone = local
+                    } else {
+                        editingEventID = eventID
+                    }
                 }
             }
         }
@@ -1526,7 +1592,7 @@ struct VaultView: View {
             unlocked = false
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active && !DiaryLockState.shared.isAuthenticating {
+            if phase == .background && !DiaryLockState.shared.isAuthenticating {
                 unlocked = false
             }
         }
@@ -1623,8 +1689,15 @@ struct EventsCalendarView: View {
                         let targets = offsets.map { selectedDayEvents[$0] }
                         Task {
                             for event in targets {
-                                await eventKit.deleteEvent(event)
+                                if let parsed = MilestoneCalendarSync.parse(event),
+                                   let local = MilestoneStore.shared.items.first(where: { $0.id == parsed.id }) {
+                                    // 紀念日 / 倒數日整組刪，三邊一起消失
+                                    MilestoneStore.shared.delete(local)
+                                } else {
+                                    await eventKit.deleteEvent(event)
+                                }
                             }
+                            await eventKit.reload()
                         }
                     }
                 }
@@ -1653,7 +1726,7 @@ struct EventsCalendarView: View {
                     Image(systemName: "chevron.up").foregroundStyle(Theme.pink)
                 }
                 Spacer()
-                Text("\(String(year))年\(month)月")
+                Text(NoahDate.monthTitle(year: year, month: month))
                     .font(.subheadline.bold())
                     .foregroundStyle(Theme.pink)
                 Spacer()
@@ -1742,13 +1815,7 @@ struct BilingualDateTimePicker: View {
     @State private var showingPicker = false
 
     private var dateText: String {
-        let calendar = Calendar.current
-        let year = calendar.component(.year, from: date)
-        let month = calendar.component(.month, from: date)
-        let day = calendar.component(.day, from: date)
-        let monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
-                          "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-        return "\(year).\(month).\(day)  \(monthNames[month - 1]) \(day), \(year)"
+        NoahDate.text(date)
     }
 
     private var compactText: String {
@@ -1758,7 +1825,7 @@ struct BilingualDateTimePicker: View {
         let day = calendar.component(.day, from: date)
         let monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
                           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-        return String(format: "%04d.%02d.%02d %@ %@", year, month, day, timeText, "\(monthNames[month - 1])\(day)")
+        return String(format: "%04d.%02d.%02d %@ %@ %d", year, month, day, timeText, monthNames[month - 1], day)
     }
 
     private var timeText: String {
@@ -1798,6 +1865,7 @@ struct BilingualDateTimeSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var pickedDay: Date
+    @State private var displayedMonth: Date
     @State private var hour: Int
     @State private var minute: Int
     @State private var second: Int
@@ -1808,19 +1876,11 @@ struct BilingualDateTimeSheet: View {
         let calendar = Calendar.current
         let value = date.wrappedValue
         _pickedDay = State(initialValue: calendar.startOfDay(for: value))
+        let comps = calendar.dateComponents([.year, .month], from: value)
+        _displayedMonth = State(initialValue: calendar.date(from: comps) ?? value)
         _hour = State(initialValue: calendar.component(.hour, from: value))
         _minute = State(initialValue: calendar.component(.minute, from: value))
         _second = State(initialValue: calendar.component(.second, from: value))
-    }
-
-    private var summaryText: String {
-        let calendar = Calendar.current
-        let year = calendar.component(.year, from: pickedDay)
-        let month = calendar.component(.month, from: pickedDay)
-        let day = calendar.component(.day, from: pickedDay)
-        let monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
-                          "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-        return "\(year)年\(month)月\(day)日  \(monthNames[month - 1]) \(day), \(year)"
     }
 
     var body: some View {
@@ -1828,17 +1888,7 @@ struct BilingualDateTimeSheet: View {
             VStack(spacing: 12) {
                 PageTitle(title: "選擇日期\(showsTime ? "時間" : "")")
 
-                DatePicker("", selection: $pickedDay, displayedComponents: .date)
-                    .datePickerStyle(.graphical)
-                    .environment(\.locale, Locale(identifier: "en_US"))
-                    .tint(Theme.pink)
-                    .labelsHidden()
-
-                Text(summaryText)
-                    .font(.footnote.bold())
-                    .foregroundStyle(Theme.pink)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
+                monthCalendar
 
                 if showsTime {
                     HStack(spacing: 0) {
@@ -1852,7 +1902,7 @@ struct BilingualDateTimeSheet: View {
                             String(format: "%02d", $0)
                         }
                     }
-                    .frame(height: 130)
+                    .frame(height: 200)
                 }
 
                 Button {
@@ -1872,7 +1922,86 @@ struct BilingualDateTimeSheet: View {
             .padding()
         }
         .background(Theme.cream.ignoresSafeArea())
+        .preferredColorScheme(.light)
         .presentationDetents([.large])
+    }
+
+    // 自製月曆：標題「12 December 2026」，星期小字分兩行寫完整
+    private var monthCalendar: some View {
+        let calendar = Calendar.current
+        let year = calendar.component(.year, from: displayedMonth)
+        let month = calendar.component(.month, from: displayedMonth)
+        let dayCount = calendar.range(of: .day, in: .month, for: displayedMonth)?.count ?? 30
+        let firstWeekday = calendar.component(.weekday, from: displayedMonth) // 1=週日
+        let leadingBlanks = (firstWeekday + 5) % 7 // 週一為第一天
+        let today = calendar.startOfDay(for: Date())
+        let weekdayNames = [("Mon", "day"), ("Tue", "sday"), ("Wed", "nesday"),
+                            ("Thu", "rsday"), ("Fri", "day"), ("Sat", "urday"), ("Sun", "day")]
+
+        return VStack(spacing: 8) {
+            HStack {
+                Text(NoahDate.monthTitle(year: year, month: month))
+                    .font(.headline.bold())
+                    .foregroundStyle(Theme.pink)
+                Spacer()
+                Button {
+                    displayedMonth = calendar.date(byAdding: .month, value: -1, to: displayedMonth) ?? displayedMonth
+                } label: {
+                    Image(systemName: "chevron.left").foregroundStyle(Theme.pink)
+                }
+                .padding(.horizontal, 10)
+                Button {
+                    displayedMonth = calendar.date(byAdding: .month, value: 1, to: displayedMonth) ?? displayedMonth
+                } label: {
+                    Image(systemName: "chevron.right").foregroundStyle(Theme.pink)
+                }
+                .padding(.horizontal, 10)
+            }
+
+            HStack(spacing: 0) {
+                ForEach(Array(weekdayNames.enumerated()), id: \.offset) { _, name in
+                    VStack(spacing: 0) {
+                        Text(name.0)
+                        Text(name.1)
+                    }
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(Theme.pink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .frame(maxWidth: .infinity)
+                }
+            }
+
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 7), spacing: 6) {
+                ForEach(0..<leadingBlanks, id: \.self) { _ in
+                    Color.clear.frame(height: 40)
+                }
+                ForEach(1...dayCount, id: \.self) { dayNumber in
+                    let day = calendar.date(
+                        from: DateComponents(year: year, month: month, day: dayNumber)
+                    ) ?? displayedMonth
+                    let isPicked = calendar.isDate(day, inSameDayAs: pickedDay)
+                    let isToday = calendar.isDate(day, inSameDayAs: today)
+
+                    Button {
+                        pickedDay = calendar.startOfDay(for: day)
+                    } label: {
+                        Text("\(dayNumber)")
+                            .font(.subheadline)
+                            .foregroundStyle(isPicked ? Theme.cream : Theme.pink)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 40)
+                            .background(isPicked ? Theme.pink : Theme.cream)
+                            .clipShape(Circle())
+                            .overlay {
+                                if isToday && !isPicked {
+                                    Circle().stroke(Theme.pink, lineWidth: 1.5)
+                                }
+                            }
+                    }
+                }
+            }
+        }
     }
 
     private func wheel(
@@ -1890,17 +2019,18 @@ struct BilingualDateTimeSheet: View {
             Picker(title, selection: selection) {
                 ForEach(values, id: \.self) { value in
                     Text(label(value))
+                        .font(.system(size: 15))
                         .foregroundStyle(Theme.pink)
                         .tag(value)
                 }
             }
             .pickerStyle(.wheel)
+            .frame(height: 170)
             .clipped()
         }
         .frame(maxWidth: .infinity)
     }
 }
-
 
 struct ReminderEditorView: View {
     @ObservedObject var eventKit: EventKitService
@@ -2355,7 +2485,7 @@ struct DiaryLockView: View {
                 if success {
                     onUnlock()
                     // 遮罩晚一點再恢復，避免解鎖後還停在鎖定畫面等
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
                         DiaryLockState.shared.isAuthenticating = false
                     }
                 } else {
@@ -2583,6 +2713,45 @@ struct SeasonBook: Identifiable, Equatable {
         return "zodiac-\(names[((coverYear % 12) + 12) % 12])"
     }
 
+    // 封面字色（使用者指定的 12 生肖色碼）
+    var coverTextColor: Color {
+        let hexes: [UInt32] = [
+            0x4C3159, // 猴
+            0x8A7E00, // 雞
+            0x8A6E00, // 狗
+            0x7D200D, // 豬
+            0x78113E, // 鼠
+            0x875B03, // 牛
+            0x834907, // 虎
+            0x095581, // 兔
+            0x2A6053, // 龍
+            0x6A7317, // 蛇
+            0x454545, // 馬
+            0x1E3E6C  // 羊
+        ]
+        return Theme.hex(hexes[((coverYear % 12) + 12) % 12])
+    }
+
+    var fullTitle: String {
+        "\(String(coverYear))　\(title)"
+    }
+
+    // 此季總天數（2026 冬季 = 90）
+    var totalDays: Int {
+        Calendar.current.dateComponents([.day], from: start, to: end).day ?? 0
+    }
+
+    // 已過百分比（算今天）
+    var elapsedPercent: Int {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        guard totalDays > 0 else { return 0 }
+        if today < start { return 0 }
+        if today >= end { return 100 }
+        let elapsed = (calendar.dateComponents([.day], from: start, to: today).day ?? 0) + 1
+        return Int((Double(elapsed) / Double(totalDays) * 100).rounded())
+    }
+
     var coverLines: [String] {
         let calendar = Calendar.current
         let startYear = calendar.component(.year, from: start)
@@ -2729,7 +2898,7 @@ struct DiaryView: View {
             selectedBook = nil
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active && !DiaryLockState.shared.isAuthenticating {
+            if phase == .background && !DiaryLockState.shared.isAuthenticating {
                 unlocked = false
                 selectedBook = nil
             }
@@ -2761,6 +2930,11 @@ struct BookCoverView: View {
     let book: SeasonBook
 
     var body: some View {
+        // A4 等比例：寬 250，高 250 * 297 / 210
+        let width: CGFloat = 250
+        let height: CGFloat = 250 * 297 / 210
+        let spineWidth: CGFloat = 22
+
         ZStack {
             // 整本封面就是生肖圖，依標題年份的生肖換圖
             if let path = Bundle.main.path(forResource: book.zodiacImageName, ofType: "jpg"),
@@ -2768,6 +2942,8 @@ struct BookCoverView: View {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
+                    .frame(width: width, height: height)
+                    .clipped()
             } else {
                 Theme.pink
                 Text(book.zodiacEmoji)
@@ -2775,60 +2951,67 @@ struct BookCoverView: View {
                     .offset(y: 70)
             }
 
-            // 文字置中疊在封面上半部空白處
-            VStack(spacing: 10) {
-                Text("\(book.coverYear)　\(book.title)")
-                    .font(.system(size: 30, weight: .bold))
-                VStack(spacing: 5) {
-                    Text(book.westernRange)
-                    Text(book.rocRange)
-                }
-                .font(.system(size: 13, weight: .semibold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.65)
-                Spacer()
-            }
-            .foregroundStyle(Theme.pink)
-            .multilineTextAlignment(.center)
-            .shadow(color: Theme.cream.opacity(0.95), radius: 2, x: 0, y: 1)
-            .padding(.top, 30)
-            .padding(.horizontal, 14)
-
-            // 書本凹凸陰影：左側書脊溝槽
+            // 柔和的書脊陰影（縫頁線在左側 spineWidth 處，漸層暈開、不硬）
             HStack(spacing: 0) {
                 LinearGradient(
-                    colors: [Color.black.opacity(0.20), Color.white.opacity(0.38), Color.clear],
+                    colors: [Color.black.opacity(0.14), Color.white.opacity(0.16), Color.clear],
                     startPoint: .leading, endPoint: .trailing
                 )
-                .frame(width: 16)
-                Rectangle()
-                    .fill(Color.black.opacity(0.12))
-                    .frame(width: 1)
-                Rectangle()
-                    .fill(Color.white.opacity(0.45))
-                    .frame(width: 1)
+                .frame(width: spineWidth + 14)
+                .blur(radius: 5)
                 Spacer()
             }
 
-            // 內側高光（上、左亮，右、下暗）做出浮雕感
-            RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.75), Color.white.opacity(0.15), Color.black.opacity(0.18)],
-                        startPoint: .topLeading, endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 1.5
-                )
-            RoundedRectangle(cornerRadius: 13)
-                .strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
-                .padding(2)
-                .blur(radius: 0.6)
-                .offset(y: 1)
+            // 文字以縫頁線到右邊緣的範圍置中，疊在封面上半部
+            VStack(spacing: 0) {
+                Text(book.fullTitle)
+                    .font(Theme.handwriting(size: 32, bold: true))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                // 標題後空兩行
+                Text(book.westernRange)
+                    .font(Theme.handwriting(size: 15))
+                    .padding(.top, 46)
+                // 再空一行
+                Text(book.rocRange)
+                    .font(Theme.handwriting(size: 15))
+                    .padding(.top, 24)
+                Spacer()
+            }
+            .foregroundStyle(book.coverTextColor)
+            .multilineTextAlignment(.center)
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+            .frame(width: width - spineWidth)
+            .offset(x: spineWidth / 2)
+            .padding(.top, 30)
+
+            // 右下角：此季總天數，下方小小的已過百分比
+            VStack(alignment: .trailing, spacing: 2) {
+                Spacer()
+                Text("\(book.totalDays)天")
+                    .font(Theme.handwriting(size: 17, bold: true))
+                Text("\(book.elapsedPercent)%")
+                    .font(Theme.handwriting(size: 12))
+            }
+            .foregroundStyle(book.coverTextColor)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.trailing, 14)
+            .padding(.bottom, 12)
+
+            // 柔和內側高光，做出書本凹凸感（不用硬線）
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(Color.white.opacity(0.35), lineWidth: 2)
+                .blur(radius: 2)
+                .padding(1)
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(Color.black.opacity(0.08), lineWidth: 2)
+                .blur(radius: 3)
         }
-        .frame(width: 250, height: 380)
-        .clipShape(RoundedRectangle(cornerRadius: 14))
-        .shadow(color: Color.black.opacity(0.28), radius: 14, x: 0, y: 9)
-        .shadow(color: Theme.pink.opacity(0.25), radius: 6, x: 0, y: 3)
+        .frame(width: width, height: height)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .shadow(color: Color.black.opacity(0.16), radius: 18, x: 0, y: 10)
+        .shadow(color: Theme.pink.opacity(0.18), radius: 8, x: 0, y: 4)
     }
 }
 
@@ -2886,7 +3069,7 @@ struct DiaryBookView: View {
                         .foregroundStyle(Theme.pink)
                 }
                 Spacer()
-                Text(book.title)
+                Text(book.fullTitle)
                     .font(.subheadline.bold())
                     .foregroundStyle(Theme.pink)
                 Spacer()
@@ -2967,7 +3150,7 @@ struct DiaryCalendarView: View {
         let today = calendar.startOfDay(for: Date())
 
         return VStack(spacing: 10) {
-            Text("\(String(year))年\(monthNumber)月")
+            Text(NoahDate.monthTitle(year: year, month: monthNumber))
                 .font(.subheadline.bold())
                 .foregroundStyle(Theme.pink)
 
@@ -3032,6 +3215,7 @@ struct MilestoneItem: Identifiable, Codable {
     var repeatUnit: String = "months"
     var repeatCount: Int = 1
     var imageFile: String?
+    var eventIdentifier: String?
 
     init(id: UUID = UUID(), name: String, date: Date, isCountdown: Bool,
          repeatUnit: String = "months", repeatCount: Int = 1, imageFile: String? = nil) {
@@ -3053,6 +3237,7 @@ struct MilestoneItem: Identifiable, Codable {
         repeatUnit = try container.decodeIfPresent(String.self, forKey: .repeatUnit) ?? "months"
         repeatCount = try container.decodeIfPresent(Int.self, forKey: .repeatCount) ?? 1
         imageFile = try container.decodeIfPresent(String.self, forKey: .imageFile)
+        eventIdentifier = try container.decodeIfPresent(String.self, forKey: .eventIdentifier)
     }
 
     static let repeatOptions: [(String, String)] = [
@@ -3118,13 +3303,7 @@ struct MilestoneItem: Identifiable, Codable {
     }
 
     var dateText: String {
-        let calendar = Calendar.current
-        let year = calendar.component(.year, from: date)
-        let month = calendar.component(.month, from: date)
-        let day = calendar.component(.day, from: date)
-        let weekdays = ["週日", "週一", "週二", "週三", "週四", "週五", "週六"]
-        let weekday = weekdays[calendar.component(.weekday, from: date) - 1]
-        return String(format: "%04d/%02d/%02d(%@)", year, month, day, weekday)
+        NoahDate.text(date)
     }
 }
 
@@ -3155,10 +3334,41 @@ final class MilestoneStore: ObservableObject {
         } else {
             items.append(item)
         }
+        // 同步寫進 Apple 行事曆（時光手帳行事曆讀的也是同一份）
+        Task { await MilestoneCalendarSync.sync(item) }
     }
 
     func delete(_ item: MilestoneItem) {
         items.removeAll { $0.id == item.id }
+        Task { await MilestoneCalendarSync.delete(item) }
+    }
+
+    // 從 Apple 行事曆匯入時用，不再回寫，避免循環
+    func applyImported(_ imported: [MilestoneItem], deletingIDs: [UUID]) {
+        isLoading = true
+        var updated = items
+        for item in imported {
+            if let index = updated.firstIndex(where: { $0.id == item.id }) {
+                var merged = item
+                merged.imageFile = updated[index].imageFile
+                updated[index] = merged
+            } else {
+                updated.append(item)
+            }
+        }
+        updated.removeAll { deletingIDs.contains($0.id) }
+        items = updated
+        isLoading = false
+        save()
+    }
+
+    func setEventIdentifier(_ identifier: String, for id: UUID) {
+        guard let index = items.firstIndex(where: { $0.id == id }),
+              items[index].eventIdentifier != identifier else { return }
+        isLoading = true
+        items[index].eventIdentifier = identifier
+        isLoading = false
+        save()
     }
 
     func recordToday(_ item: MilestoneItem, on day: Date) {
@@ -3171,6 +3381,153 @@ final class MilestoneStore: ObservableObject {
         guard !isLoading else { return }
         if let data = try? JSONEncoder().encode(items) {
             UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+}
+
+// 紀念日 / 倒數日三邊同步：日記 <-> 時光手帳行事曆 <-> Apple 行事曆
+// Apple 行事曆事件的備註帶標記，匯入時靠標記認回來
+enum MilestoneCalendarSync {
+    private static let store = EKEventStore()
+    private static let markerPrefix = "NoahArkMilestone:"
+
+    static func marker(for item: MilestoneItem) -> String {
+        "\(markerPrefix)\(item.id.uuidString):\(item.isCountdown ? 1 : 0):\(item.repeatUnit):\(item.repeatCount)"
+    }
+
+    static func parse(_ event: EKEvent) -> MilestoneItem? {
+        guard let notes = event.notes,
+              let range = notes.range(of: markerPrefix) else { return nil }
+        let tail = notes[range.upperBound...]
+            .split(whereSeparator: { $0 == "\n" || $0 == " " })
+            .first.map(String.init) ?? ""
+        let parts = tail.split(separator: ":").map(String.init)
+        guard parts.count >= 4, let id = UUID(uuidString: parts[0]) else { return nil }
+        var item = MilestoneItem(
+            id: id,
+            name: event.title ?? "未命名",
+            date: Calendar.current.startOfDay(for: event.startDate),
+            isCountdown: parts[1] == "1",
+            repeatUnit: parts[2],
+            repeatCount: Int(parts[3]) ?? 1
+        )
+        item.eventIdentifier = event.calendarItemIdentifier
+        return item
+    }
+
+    private static func recurrenceRule(for item: MilestoneItem) -> EKRecurrenceRule {
+        let count = max(item.repeatCount, 1)
+        if !item.isCountdown {
+            return EKRecurrenceRule(recurrenceWith: .yearly, interval: 1, end: nil)
+        }
+        switch item.repeatUnit {
+        case "days":
+            return EKRecurrenceRule(recurrenceWith: .daily, interval: count, end: nil)
+        case "weeks":
+            return EKRecurrenceRule(recurrenceWith: .weekly, interval: count, end: nil)
+        case "biweekly":
+            return EKRecurrenceRule(recurrenceWith: .weekly, interval: 2 * count, end: nil)
+        case "bimonthly":
+            return EKRecurrenceRule(recurrenceWith: .monthly, interval: 2 * count, end: nil)
+        case "quarterly":
+            return EKRecurrenceRule(recurrenceWith: .monthly, interval: 3 * count, end: nil)
+        case "halfYearly":
+            return EKRecurrenceRule(recurrenceWith: .monthly, interval: 6 * count, end: nil)
+        case "yearly":
+            return EKRecurrenceRule(recurrenceWith: .yearly, interval: count, end: nil)
+        default:
+            return EKRecurrenceRule(recurrenceWith: .monthly, interval: count, end: nil)
+        }
+    }
+
+    private static func markedEvents() -> [EKEvent] {
+        let calendar = Calendar.current
+        let now = Date()
+        var result: [EKEvent] = []
+        var seen = Set<String>()
+        // 分段抓（EventKit 單次範圍有限），涵蓋過去 2 年到未來 4 年
+        for offsetYears in [-2, 0, 2] {
+            guard let start = calendar.date(byAdding: .year, value: offsetYears, to: now),
+                  let end = calendar.date(byAdding: .year, value: offsetYears + 2, to: now)
+            else { continue }
+            let predicate = store.predicateForEvents(withStart: start, end: end, calendars: nil)
+            for event in store.events(matching: predicate) where parse(event) != nil {
+                let key = "\(event.calendarItemIdentifier)|\(event.startDate.timeIntervalSince1970)"
+                if seen.insert(key).inserted {
+                    result.append(event)
+                }
+            }
+        }
+        return result
+    }
+
+    @MainActor
+    static func sync(_ item: MilestoneItem) async {
+        guard (try? await store.requestFullAccessToEvents()) == true else { return }
+        let existing = markedEvents().first { parse($0)?.id == item.id }
+            ?? item.eventIdentifier.flatMap { store.calendarItem(withIdentifier: $0) as? EKEvent }
+        let event = existing ?? EKEvent(eventStore: store)
+        if existing == nil {
+            event.calendar = store.defaultCalendarForNewEvents
+        }
+        let start = Calendar.current.startOfDay(for: item.date)
+        event.title = item.name
+        event.isAllDay = true
+        event.startDate = start
+        event.endDate = Calendar.current.date(byAdding: .day, value: 1, to: start) ?? start
+        event.notes = marker(for: item)
+        event.url = URL(string: "noahark://milestone/\(item.id.uuidString)")
+        event.recurrenceRules = [recurrenceRule(for: item)]
+        do {
+            try store.save(event, span: .futureEvents, commit: true)
+            MilestoneStore.shared.setEventIdentifier(
+                event.calendarItemIdentifier, for: item.id
+            )
+        } catch {
+            // 沒有行事曆權限時先只存本機，之後允許權限會再同步
+        }
+    }
+
+    @MainActor
+    static func delete(_ item: MilestoneItem) async {
+        guard (try? await store.requestFullAccessToEvents()) == true else { return }
+        let targets = markedEvents().filter { parse($0)?.id == item.id }
+        for event in targets {
+            try? store.remove(event, span: .futureEvents, commit: true)
+        }
+    }
+
+    // 把 Apple 行事曆裡的紀念日 / 倒數日匯回日記（在 Apple 那邊改名、改日期、刪除也會跟著變）
+    @MainActor
+    static func importFromApple() async {
+        guard (try? await store.requestFullAccessToEvents()) == true else { return }
+        let events = markedEvents()
+        var byID: [UUID: MilestoneItem] = [:]
+        for event in events {
+            if let item = parse(event) {
+                // 同一個重複事件會出現多次，保留日期最早的那次當開始日
+                if let existing = byID[item.id], existing.date <= item.date {
+                    continue
+                }
+                byID[item.id] = item
+            }
+        }
+        let imported = Array(byID.values)
+        let importedIDs = Set(imported.map(\.id))
+        // 本機有同步過、但 Apple 那邊已經找不到的，視為在 Apple 被刪掉
+        let deletingIDs = MilestoneStore.shared.items
+            .filter { $0.eventIdentifier != nil && !importedIDs.contains($0.id) }
+            .map(\.id)
+        if !imported.isEmpty || !deletingIDs.isEmpty {
+            MilestoneStore.shared.applyImported(imported, deletingIDs: deletingIDs)
+        }
+    }
+
+    @MainActor
+    static func importAndSyncAll() async {
+        await importFromApple()
+        for item in MilestoneStore.shared.items where item.eventIdentifier == nil {
+            await sync(item)
         }
     }
 }
@@ -3209,6 +3566,9 @@ struct MilestoneSectionView: View {
                     }
                 }
             }
+        }
+        .task {
+            await MilestoneCalendarSync.importAndSyncAll()
         }
         .sheet(isPresented: $showingNew) {
             MilestoneEditorView(item: nil, defaultDay: day)
@@ -3417,13 +3777,7 @@ struct DiaryPageView: View {
     }
 
     private var dayText: String {
-        let calendar = Calendar.current
-        return String(
-            format: "%04d.%02d.%02d",
-            calendar.component(.year, from: day),
-            calendar.component(.month, from: day),
-            calendar.component(.day, from: day)
-        )
+        NoahDate.text(day)
     }
 
     private var timeText: String? {
@@ -3559,6 +3913,21 @@ final class DiaryPageHostingController: UIHostingController<DiaryPageView> {
     var dayIndex = 0
 }
 
+struct DiaryEndPageView: View {
+    var body: some View {
+        ZStack {
+            Theme.cream.ignoresSafeArea()
+            Text("已經沒有了~")
+                .font(.headline.bold())
+                .foregroundStyle(Theme.pink)
+        }
+    }
+}
+
+final class DiaryEndHostingController: UIHostingController<DiaryEndPageView> {
+    var dayIndex = 0
+}
+
 struct DiaryPageCurlView: UIViewControllerRepresentable {
     @ObservedObject var store: DiaryStore
     let days: [Date]
@@ -3592,6 +3961,10 @@ struct DiaryPageCurlView: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIPageViewController, context: Context) {
         context.coordinator.parent = self
         let index = context.coordinator.index(of: selectedDay)
+        // 停在「已經沒有了~」提示頁時不要被拉回去
+        if context.coordinator.currentIndex >= parent.days.count {
+            return
+        }
         if index != context.coordinator.currentIndex {
             let direction: UIPageViewController.NavigationDirection =
                 index > context.coordinator.currentIndex ? .forward : .reverse
@@ -3635,6 +4008,9 @@ struct DiaryPageCurlView: UIViewControllerRepresentable {
             _ pageViewController: UIPageViewController,
             viewControllerBefore viewController: UIViewController
         ) -> UIViewController? {
+            if viewController is DiaryEndHostingController {
+                return page(at: parent.days.count - 1)
+            }
             guard let current = viewController as? DiaryPageHostingController,
                   current.dayIndex > 0 else { return nil }
             return page(at: current.dayIndex - 1)
@@ -3644,9 +4020,21 @@ struct DiaryPageCurlView: UIViewControllerRepresentable {
             _ pageViewController: UIPageViewController,
             viewControllerAfter viewController: UIViewController
         ) -> UIViewController? {
-            guard let current = viewController as? DiaryPageHostingController,
-                  current.dayIndex < parent.days.count - 1 else { return nil }
-            return page(at: current.dayIndex + 1)
+            if let end = viewController as? DiaryEndHostingController {
+                _ = end
+                return nil
+            }
+            guard let current = viewController as? DiaryPageHostingController else { return nil }
+            if current.dayIndex < parent.days.count - 1 {
+                return page(at: current.dayIndex + 1)
+            }
+            // 已經是最後一天（明天還沒生成）：翻頁動作照出，翻到提示頁
+            let endController = DiaryEndHostingController(rootView: DiaryEndPageView())
+            endController.dayIndex = parent.days.count
+            endController.view.backgroundColor = UIColor(
+                red: 253 / 255, green: 248 / 255, blue: 244 / 255, alpha: 1
+            )
+            return endController
         }
 
         func pageViewController(
@@ -3655,8 +4043,12 @@ struct DiaryPageCurlView: UIViewControllerRepresentable {
             previousViewControllers: [UIViewController],
             transitionCompleted completed: Bool
         ) {
-            guard completed,
-                  let current = pageViewController.viewControllers?.first as? DiaryPageHostingController,
+            guard completed else { return }
+            if pageViewController.viewControllers?.first is DiaryEndHostingController {
+                currentIndex = parent.days.count
+                return
+            }
+            guard let current = pageViewController.viewControllers?.first as? DiaryPageHostingController,
                   parent.days.indices.contains(current.dayIndex) else { return }
             currentIndex = current.dayIndex
             parent.selectedDay = parent.days[current.dayIndex]
@@ -3914,7 +4306,7 @@ struct ExpenseView: View {
                                     Text(item.category + (item.note.isEmpty ? "" : " · \(item.note)"))
                                         .font(.subheadline.bold())
                                         .foregroundStyle(Theme.pink)
-                                    Text(item.date, format: .dateTime.year().month().day().hour().minute().second())
+                                    Text(NoahDate.textWithTime(item.date, seconds: true))
                                         .font(.footnote)
                                         .foregroundStyle(Theme.pink)
                                 }
@@ -4415,7 +4807,7 @@ struct InventoryView: View {
                                         }
                                     }
                                     if let expiry = item.expiryDate {
-                                        Text("到期 \(expiry, format: .dateTime.year().month().day())")
+                                        Text("到期 \(NoahDate.text(expiry))")
                                             .font(.footnote)
                                             .foregroundStyle(Theme.pink)
                                     }
@@ -4455,8 +4847,11 @@ struct InventoryView: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
+                .background(Theme.cream)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.cream.ignoresSafeArea())
         .creamPage(title: "庫存盤點")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -4678,11 +5073,11 @@ struct PeriodView: View {
                             editingRecord = record
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text("開始 \(record.startDate, format: .dateTime.year().month().day())")
+                                Text("開始 \(NoahDate.text(record.startDate))")
                                     .font(.subheadline.bold())
                                     .foregroundStyle(Theme.pink)
                                 if let end = record.endDate {
-                                    Text("結束 \(end, format: .dateTime.year().month().day())")
+                                    Text("結束 \(NoahDate.text(end))")
                                         .font(.footnote)
                                         .foregroundStyle(Theme.pink)
                                 }
@@ -4746,12 +5141,12 @@ struct PeriodView: View {
                     [.day], from: calendar.startOfDay(for: Date()), to: next
                 ).day ?? 0
 
-                Text("下次預估 \(next, format: .dateTime.year().month().day())（\(daysLeft >= 0 ? "還有 \(daysLeft) 天" : "已過 \(abs(daysLeft)) 天")）")
+                Text("下次預估 \(NoahDate.text(next))（\(daysLeft >= 0 ? "還有 \(daysLeft) 天" : "已過 \(abs(daysLeft)) 天")）")
                     .font(.subheadline.bold())
                     .foregroundStyle(Theme.pink)
                 Text("平均週期 \(String(format: "%.1f", averageCycle)) 天（共 \(cycleGaps.count) 個樣本）· 平均經期 \(averageLength) 天")
                     .foregroundStyle(Theme.pink)
-                Text("排卵日推估 \(ovulation, format: .dateTime.month().day()) · 易孕期 \(fertileStart, format: .dateTime.month().day()) ~ \(fertileEnd, format: .dateTime.month().day())")
+                Text("排卵日推估 \(NoahDate.text(ovulation)) · 易孕期 \(NoahDate.text(fertileStart)) ~ \(NoahDate.text(fertileEnd))")
                     .foregroundStyle(Theme.pink)
                 Text("推算僅供參考，不能當作避孕或醫療依據")
                     .font(.caption2)

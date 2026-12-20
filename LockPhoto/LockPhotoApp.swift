@@ -16,6 +16,7 @@ struct RootView: View {
     var body: some View {
         ZStack {
             ContentView()
+                .preferredColorScheme(.light)
 
             // 上滑到 App 背景作業畫面時遮住內容，不讓資訊被看見
             if scenePhase != .active && !diaryLockState.isAuthenticating {

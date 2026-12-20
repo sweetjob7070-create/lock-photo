@@ -29,6 +29,7 @@ targets:
         LSApplicationQueriesSchemes:
           - comgooglemaps
         UILaunchScreen: {}
+        UIUserInterfaceStyle: Light
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
           UISceneConfigurations: {}
