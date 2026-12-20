@@ -118,7 +118,6 @@ struct ContentView: View {
                     }
                 }
                 .padding()
-                .padding(.top, 40)
             }
             .background(Theme.cream.ignoresSafeArea())
             .navigationTitle("")
