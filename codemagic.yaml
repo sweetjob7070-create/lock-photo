@@ -18,6 +18,10 @@ workflows:
           for name in rat ox tiger rabbit dragon snake horse goat monkey rooster dog pig; do
             base64 -D -i "zodiac-$name.jpg.b64" -o "LockPhoto/Zodiac/zodiac-$name.jpg"
           done
+      - name: Generate handwriting font
+        script: |
+          base64 -D -i NoahHand-Regular.ttf.b64 -o LockPhoto/NoahHand-Regular.ttf
+          base64 -D -i NoahHand-Medium.ttf.b64 -o LockPhoto/NoahHand-Medium.ttf
       - name: Install XcodeGen and generate project
         script: |
           brew install xcodegen

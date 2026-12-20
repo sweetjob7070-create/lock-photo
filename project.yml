@@ -29,6 +29,9 @@ targets:
         LSApplicationQueriesSchemes:
           - comgooglemaps
         UILaunchScreen: {}
+        UIAppFonts:
+          - NoahHand-Regular.ttf
+          - NoahHand-Medium.ttf
         UIUserInterfaceStyle: Light
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false

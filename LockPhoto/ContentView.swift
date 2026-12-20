@@ -26,9 +26,9 @@ enum Theme {
         )
     }
 
-    // 手寫體（iOS 內建手札體，中英文都套用；缺字時系統自動補）
+    // 手寫體（包進 App 的霞鶩文楷 TC 子集，中英文都套用）
     static func handwriting(size: CGFloat, bold: Bool = false) -> Font {
-        .custom(bold ? "HannotateTC-W7" : "HannotateTC-W5", size: size)
+        .custom(bold ? "LXGWWenKaiTC-Medium" : "LXGWWenKaiTC-Regular", size: size)
     }
 }
 
@@ -2930,20 +2930,19 @@ struct BookCoverView: View {
     let book: SeasonBook
 
     var body: some View {
-        // A4 等比例：寬 250，高 250 * 297 / 210
+        // 32 開書本比例 5:8，跟生肖圖同比例，整張圖不裁切
         let width: CGFloat = 250
-        let height: CGFloat = 250 * 297 / 210
+        let height: CGFloat = 250 * 8 / 5
         let spineWidth: CGFloat = 22
 
         ZStack {
-            // 整本封面就是生肖圖，依標題年份的生肖換圖
+            // 整本封面就是生肖圖，依標題年份的生肖換圖（12 張已統一 500x800 畫布）
             if let path = Bundle.main.path(forResource: book.zodiacImageName, ofType: "jpg"),
                let image = UIImage(contentsOfFile: path) {
                 Image(uiImage: image)
                     .resizable()
-                    .scaledToFill()
+                    .scaledToFit()
                     .frame(width: width, height: height)
-                    .clipped()
             } else {
                 Theme.pink
                 Text(book.zodiacEmoji)
@@ -2951,7 +2950,7 @@ struct BookCoverView: View {
                     .offset(y: 70)
             }
 
-            // 柔和的書脊陰影（縫頁線在左側 spineWidth 處，漸層暈開、不硬）
+            // 書脊柔和陰影＋縫頁線（左側 spineWidth 處一條細線，旁邊高光）
             HStack(spacing: 0) {
                 LinearGradient(
                     colors: [Color.black.opacity(0.14), Color.white.opacity(0.16), Color.clear],
@@ -2961,21 +2960,31 @@ struct BookCoverView: View {
                 .blur(radius: 5)
                 Spacer()
             }
+            HStack(spacing: 0) {
+                Spacer().frame(width: spineWidth)
+                Rectangle()
+                    .fill(Color.black.opacity(0.18))
+                    .frame(width: 1)
+                Rectangle()
+                    .fill(Color.white.opacity(0.35))
+                    .frame(width: 1.5)
+                Spacer()
+            }
 
-            // 文字以縫頁線到右邊緣的範圍置中，疊在封面上半部
+            // 文字以縫頁線到右邊緣置中，只放在上半部空白區，不壓到動物
             VStack(spacing: 0) {
                 Text(book.fullTitle)
-                    .font(Theme.handwriting(size: 32, bold: true))
+                    .font(Theme.handwriting(size: 30, bold: true))
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                 // 標題後空兩行
                 Text(book.westernRange)
-                    .font(Theme.handwriting(size: 15))
-                    .padding(.top, 46)
+                    .font(Theme.handwriting(size: 14))
+                    .padding(.top, 32)
                 // 再空一行
                 Text(book.rocRange)
-                    .font(Theme.handwriting(size: 15))
-                    .padding(.top, 24)
+                    .font(Theme.handwriting(size: 14))
+                    .padding(.top, 16)
                 Spacer()
             }
             .foregroundStyle(book.coverTextColor)
@@ -2984,7 +2993,7 @@ struct BookCoverView: View {
             .minimumScaleFactor(0.6)
             .frame(width: width - spineWidth)
             .offset(x: spineWidth / 2)
-            .padding(.top, 30)
+            .padding(.top, 24)
 
             // 右下角：此季總天數，下方小小的已過百分比
             VStack(alignment: .trailing, spacing: 2) {
