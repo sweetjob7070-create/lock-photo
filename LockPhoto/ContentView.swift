@@ -2761,42 +2761,74 @@ struct BookCoverView: View {
     let book: SeasonBook
 
     var body: some View {
-        VStack(spacing: 14) {
-            Text(book.title)
-                .font(.system(size: 34, weight: .bold))
-                .foregroundStyle(Theme.cream)
-                .multilineTextAlignment(.center)
-            VStack(spacing: 6) {
-                Text(book.westernRange)
-                Text(book.rocRange)
-            }
-            .font(.footnote)
-            .foregroundStyle(Theme.cream)
-            .multilineTextAlignment(.center)
-            .lineLimit(1)
-            .minimumScaleFactor(0.7)
+        ZStack {
+            // 整本封面就是生肖圖，依標題年份的生肖換圖
             if let path = Bundle.main.path(forResource: book.zodiacImageName, ofType: "jpg"),
                let image = UIImage(contentsOfFile: path) {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
-                    .frame(width: 200, height: 110)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
             } else {
+                Theme.pink
                 Text(book.zodiacEmoji)
-                    .font(.system(size: 56))
+                    .font(.system(size: 72))
+                    .offset(y: 70)
             }
-            Spacer()
-            Text(String(book.coverYear))
-                .font(.headline)
-                .foregroundStyle(Theme.cream)
+
+            // 文字置中疊在封面上半部空白處
+            VStack(spacing: 10) {
+                Text("\(book.coverYear)　\(book.title)")
+                    .font(.system(size: 30, weight: .bold))
+                VStack(spacing: 5) {
+                    Text(book.westernRange)
+                    Text(book.rocRange)
+                }
+                .font(.system(size: 13, weight: .semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.65)
+                Spacer()
+            }
+            .foregroundStyle(Theme.pink)
+            .multilineTextAlignment(.center)
+            .shadow(color: Theme.cream.opacity(0.95), radius: 2, x: 0, y: 1)
+            .padding(.top, 30)
+            .padding(.horizontal, 14)
+
+            // 書本凹凸陰影：左側書脊溝槽
+            HStack(spacing: 0) {
+                LinearGradient(
+                    colors: [Color.black.opacity(0.20), Color.white.opacity(0.38), Color.clear],
+                    startPoint: .leading, endPoint: .trailing
+                )
+                .frame(width: 16)
+                Rectangle()
+                    .fill(Color.black.opacity(0.12))
+                    .frame(width: 1)
+                Rectangle()
+                    .fill(Color.white.opacity(0.45))
+                    .frame(width: 1)
+                Spacer()
+            }
+
+            // 內側高光（上、左亮，右、下暗）做出浮雕感
+            RoundedRectangle(cornerRadius: 14)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.75), Color.white.opacity(0.15), Color.black.opacity(0.18)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1.5
+                )
+            RoundedRectangle(cornerRadius: 13)
+                .strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
+                .padding(2)
+                .blur(radius: 0.6)
+                .offset(y: 1)
         }
-        .padding(.vertical, 24)
-        .padding(.horizontal, 16)
         .frame(width: 250, height: 380)
-        .background(Theme.pink)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .shadow(color: Theme.pink.opacity(0.45), radius: 12, x: 0, y: 8)
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .shadow(color: Color.black.opacity(0.28), radius: 14, x: 0, y: 9)
+        .shadow(color: Theme.pink.opacity(0.25), radius: 6, x: 0, y: 3)
     }
 }
 
