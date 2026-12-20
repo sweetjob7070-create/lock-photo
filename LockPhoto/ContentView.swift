@@ -3962,7 +3962,7 @@ struct DiaryPageCurlView: UIViewControllerRepresentable {
         context.coordinator.parent = self
         let index = context.coordinator.index(of: selectedDay)
         // 停在「已經沒有了~」提示頁時不要被拉回去
-        if context.coordinator.currentIndex >= parent.days.count {
+        if context.coordinator.currentIndex >= days.count {
             return
         }
         if index != context.coordinator.currentIndex {
