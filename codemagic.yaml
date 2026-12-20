@@ -64,9 +64,8 @@ workflows:
       app_store_connect: NoahArk
     environment:
       xcode: latest
-      ios_signing:
-        distribution_type: ad_hoc
-        bundle_identifier: tw.naicha.lockphoto
+      groups:
+        - signing
     scripts:
       - name: Generate assets
         script: |
