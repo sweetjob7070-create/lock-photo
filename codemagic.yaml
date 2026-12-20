@@ -108,6 +108,7 @@ workflows:
           python3 - << 'PYEOF'
           import os,base64
           k=os.environ['APP_STORE_CONNECT_PRIVATE_KEY'].strip()
+          print('KEYMETA len',len(k),'lines',k.count(chr(10)),'begin',k.startswith('-----'),'spaces',k.count(' '))
           if '\\n' in k: k=k.replace('\\n','\n')
           if 'BEGIN' not in k:
               body=''.join(k.split())
