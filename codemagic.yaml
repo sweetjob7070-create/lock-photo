@@ -110,8 +110,12 @@ workflows:
           k=os.environ['APP_STORE_CONNECT_PRIVATE_KEY'].strip()
           if '\\n' in k: k=k.replace('\\n','\n')
           if 'BEGIN' not in k:
-              try: k=base64.b64decode(k).decode()
-              except Exception: pass
+              body=''.join(k.split())
+              try:
+                  dec=base64.b64decode(body).decode()
+                  k=dec if 'BEGIN' in dec else '-----BEGIN PRIVATE KEY-----\n'+'\n'.join(body[i:i+64] for i in range(0,len(body),64))+'\n-----END PRIVATE KEY-----'
+              except Exception:
+                  k='-----BEGIN PRIVATE KEY-----\n'+body+'\n-----END PRIVATE KEY-----'
           open('/tmp/AuthKey.p8','w').write(k if k.endswith('\n') else k+'\n')
           PYEOF
           xcodebuild archive \
