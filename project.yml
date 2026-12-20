@@ -17,6 +17,7 @@ targets:
       path: LockPhoto/Info.plist
       properties:
         CFBundleDisplayName: Noah Ark
+        LSApplicationCategoryType: public.app-category.utilities
         NSSupportsLiveActivities: true
         NSPhotoLibraryAddUsageDescription: 用來把產生的鎖定畫面桌布儲存到照片
         NSPhotoLibraryUsageDescription: 從照片加入圖片到日記，包括原況照片
