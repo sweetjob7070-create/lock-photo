@@ -105,7 +105,15 @@ workflows:
       - name: Build signed IPA
         script: |
           set -e
-          printf '%s' "$APP_STORE_CONNECT_PRIVATE_KEY" > /tmp/AuthKey.p8
+          python3 - << 'PYEOF'
+          import os,base64
+          k=os.environ['APP_STORE_CONNECT_PRIVATE_KEY'].strip()
+          if '\\n' in k: k=k.replace('\\n','\n')
+          if 'BEGIN' not in k:
+              try: k=base64.b64decode(k).decode()
+              except Exception: pass
+          open('/tmp/AuthKey.p8','w').write(k if k.endswith('\n') else k+'\n')
+          PYEOF
           xcodebuild archive \
             -project LockPhoto.xcodeproj -scheme LockPhoto -configuration Release \
             -destination 'generic/platform=iOS' \
