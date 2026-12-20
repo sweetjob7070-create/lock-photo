@@ -12,6 +12,12 @@ workflows:
           base64 -D -i AppIcon-1024.png.b64 -o LockPhoto/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
           base64 -D -i AppIcon-1024-dark.png.b64 -o LockPhoto/Assets.xcassets/AppIcon.appiconset/AppIcon-1024-dark.png
           base64 -D -i AppIcon-1024-tinted.png.b64 -o LockPhoto/Assets.xcassets/AppIcon.appiconset/AppIcon-1024-tinted.png
+      - name: Generate zodiac images
+        script: |
+          mkdir -p LockPhoto/Zodiac
+          for name in rat ox tiger rabbit dragon snake horse goat monkey rooster dog pig; do
+            base64 -D -i "zodiac-$name.jpg.b64" -o "LockPhoto/Zodiac/zodiac-$name.jpg"
+          done
       - name: Install XcodeGen and generate project
         script: |
           brew install xcodegen

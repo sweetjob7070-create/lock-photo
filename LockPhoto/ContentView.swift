@@ -1,4 +1,7 @@
+import CommonCrypto
+import CoreLocation
 import CryptoKit
+import MapKit
 import EventKit
 import HealthKit
 import LocalAuthentication
@@ -24,7 +27,7 @@ struct PinkButtonLabel: View {
         Label(title, systemImage: systemImage)
             .lineLimit(1)
             .minimumScaleFactor(0.7)
-            .font(.subheadline.bold())
+            .font(.headline.bold())
             .foregroundStyle(Theme.cream)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 16)
@@ -52,11 +55,28 @@ extension View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Theme.cream, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
+            .keyboardDismissToolbar()
             .toolbar {
                 ToolbarItem(placement: .principal) {
                     PageTitle(title: title)
                 }
             }
+    }
+
+    func keyboardDismissToolbar() -> some View {
+        self.toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button {
+                    UIApplication.shared.sendAction(
+                        #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil
+                    )
+                } label: {
+                    Image(systemName: "keyboard.chevron.compact.down")
+                        .foregroundStyle(Theme.pink)
+                }
+            }
+        }
     }
 
     func pinkBorderBox() -> some View {
@@ -119,19 +139,30 @@ struct ContentView: View {
                         PinkButtonLabel(title: "載具條碼", systemImage: "barcode.viewfinder")
                     }
 
-                    NavigationLink {
-                        BackupView()
-                    } label: {
-                        PinkButtonLabel(title: "備份", systemImage: "externaldrive")
-                    }
                 }
                 .padding(.horizontal)
                 Spacer()
             }
             .background(Theme.cream.ignoresSafeArea())
+            .overlay(alignment: .bottomTrailing) {
+                NavigationLink {
+                    BackupView()
+                } label: {
+                    Image(systemName: "externaldrive")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(Theme.cream)
+                        .frame(width: 44, height: 44)
+                        .background(Theme.pink)
+                        .clipShape(Circle())
+                        .shadow(color: Theme.pink.opacity(0.45), radius: 8, x: 0, y: 4)
+                }
+                .padding(.trailing, 20)
+                .padding(.bottom, 12)
+            }
             .toolbar(.hidden, for: .navigationBar)
         }
         .tint(Theme.pink)
+        .keyboardDismissToolbar()
     }
 }
 
@@ -140,26 +171,80 @@ struct ContentView: View {
 struct BackupFile: Codable {
     var defaults: [String: Data]
     var strings: [String: String]
-    var bookmark: Double?
     var files: [String: Data]
     var carrierImage: Data?
+}
+
+struct EncryptedBackupFile: Codable {
+    var magic: String
+    var salt: Data
+    var sealed: Data
+}
+
+enum BackupCrypto {
+    static func key(code: String, salt: Data) -> SymmetricKey {
+        var derived = Data(count: 32)
+        let password = Array(code.utf8)
+        let status = derived.withUnsafeMutableBytes { derivedBytes in
+            salt.withUnsafeBytes { saltBytes in
+                CCKeyDerivationPBKDF(
+                    CCPBKDFAlgorithm(kCCPBKDF2),
+                    password, password.count,
+                    saltBytes.bindMemory(to: UInt8.self).baseAddress, salt.count,
+                    CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256),
+                    200_000,
+                    derivedBytes.bindMemory(to: UInt8.self).baseAddress, 32
+                )
+            }
+        }
+        precondition(status == kCCSuccess)
+        return SymmetricKey(data: derived)
+    }
+
+    static func encrypt(_ data: Data, code: String) throws -> Data {
+        var salt = Data(count: 16)
+        salt.withUnsafeMutableBytes { bytes in
+            _ = SecRandomCopyBytes(kSecRandomDefault, 16, bytes.baseAddress!)
+        }
+        let sealed = try AES.GCM.seal(data, using: key(code: code, salt: salt))
+        guard let combined = sealed.combined else { throw CocoaError(.fileWriteUnknown) }
+        return try JSONEncoder().encode(
+            EncryptedBackupFile(magic: "NoahArkEncryptedBackupV1", salt: salt, sealed: combined)
+        )
+    }
+
+    static func decrypt(_ data: Data, code: String) throws -> Data {
+        let envelope = try JSONDecoder().decode(EncryptedBackupFile.self, from: data)
+        guard envelope.magic == "NoahArkEncryptedBackupV1" else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let box = try AES.GCM.SealedBox(combined: envelope.sealed)
+        return try AES.GCM.open(box, using: key(code: code, salt: envelope.salt))
+    }
 }
 
 struct BackupView: View {
     @State private var status = ""
     @State private var exportURL: URL?
     @State private var showImporter = false
+    @State private var backupCode = ""
+    @State private var confirmCode = ""
+    @State private var showExportCode = false
+    @State private var showImportCode = false
+    @State private var pendingImportURL: URL?
 
-    private let dataKeys = ["noah.notes.v1", "noah.vault.v1", "noah.diary.v1", "noah.expenses.v1", "noah.shopping.v1", "noah.inventory.v1", "noah.period.v1"]
+    private let dataKeys = ["noah.notes.v1", "noah.vault.v1", "noah.diary.v1", "noah.expenses.v1", "noah.shopping.v1", "noah.inventory.v1", "noah.period.v1", "noah.milestones.v1"]
     private let stringKeys = ["noah.diary.pin.hash", "noah.diary.pin.salt", "noah.vault.pin.hash", "noah.vault.pin.salt"]
 
     var body: some View {
         VStack(spacing: 24) {
-            Text("備份包含今日片段、保險箱、時光手帳記事、天天記帳、購物清單、庫存盤點、姨媽來了、載具圖片和密碼。存到 iCloud 雲碟，換安裝方式後再匯入。")
+            Text("備份包含今日片段、保險箱、時光手帳記事、天天記帳、購物清單、庫存盤點、姨媽來了、紀念日倒數日、載具圖片和密碼。匯出前先設定備份碼，檔案會加密；回復時要輸入同一組備份碼，忘記就打不開。存到 iCloud 雲碟。")
                 .font(.subheadline)
                 .foregroundStyle(Theme.pink)
             Button {
-                authenticate { exportBackup() }
+                authenticate {
+                    backupCode = ""; confirmCode = ""; showExportCode = true
+                }
             } label: {
                 PinkButtonLabel(title: "匯出備份", systemImage: "square.and.arrow.up")
             }
@@ -178,12 +263,70 @@ struct BackupView: View {
         .sheet(item: $exportURL) { url in
             ShareSheet(items: [url])
         }
+        .sheet(isPresented: $showExportCode) {
+            codeSheet(title: "設定備份碼", confirm: true) {
+                showExportCode = false
+                exportBackup(code: backupCode)
+            }
+        }
+        .sheet(isPresented: $showImportCode) {
+            codeSheet(title: "輸入備份碼", confirm: false) {
+                showImportCode = false
+                if let pendingImportURL { importBackup(from: pendingImportURL, code: backupCode) }
+            }
+        }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json]) { result in
             switch result {
-            case .success(let url): importBackup(from: url)
+            case .success(let url):
+                pendingImportURL = url
+                backupCode = ""; confirmCode = ""
+                showImportCode = true
             case .failure: status = "匯入失敗"
             }
         }
+    }
+
+    private func codeSheet(title: String, confirm: Bool, action: @escaping () -> Void) -> some View {
+        VStack(spacing: 20) {
+            PageTitle(title: title).font(.headline)
+            SecureField("備份碼", text: $backupCode)
+                .font(.headline)
+                .foregroundStyle(Theme.pink)
+                .multilineTextAlignment(.center)
+                .padding()
+                .pinkBorderBox()
+            if confirm {
+                SecureField("再輸入一次備份碼", text: $confirmCode)
+                    .font(.headline)
+                    .foregroundStyle(Theme.pink)
+                    .multilineTextAlignment(.center)
+                    .padding()
+                    .pinkBorderBox()
+                Text("回復時要輸入同一組備份碼，忘記就打不開。")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.pink)
+            }
+            Button {
+                if backupCode.isEmpty {
+                    status = "先設定備份碼"
+                } else if confirm && backupCode != confirmCode {
+                    status = "兩次備份碼不一樣"
+                } else {
+                    action()
+                }
+            } label: {
+                PinkButtonLabel(title: "確定", systemImage: "checkmark")
+            }
+            if !status.isEmpty {
+                Text(status).font(.footnote).foregroundStyle(Theme.pink)
+            }
+            Spacer()
+        }
+        .padding()
+        .padding(.top, 40)
+        .background(Theme.cream.ignoresSafeArea())
+        .keyboardDismissToolbar()
+        .presentationDetents([.medium])
     }
 
     private func authenticate(_ action: @escaping () -> Void) {
@@ -201,7 +344,7 @@ struct BackupView: View {
         }
     }
 
-    private func exportBackup() {
+    private func exportBackup(code: String) {
         var defaults: [String: Data] = [:]
         for key in dataKeys {
             if let data = UserDefaults.standard.data(forKey: key) { defaults[key] = data }
@@ -225,32 +368,36 @@ struct BackupView: View {
         if let url = SharedStore.sharedImageURL {
             carrier = try? Data(contentsOf: url)
         }
-        let bookmarkValue = UserDefaults.standard.double(forKey: "noah.diary.bookmark")
-        let backup = BackupFile(defaults: defaults, strings: strings, bookmark: bookmarkValue == 0 ? nil : bookmarkValue, files: files, carrierImage: carrier)
+        let backup = BackupFile(defaults: defaults, strings: strings, files: files, carrierImage: carrier)
         do {
-            let data = try JSONEncoder().encode(backup)
+            let plain = try JSONEncoder().encode(backup)
+            let data = try BackupCrypto.encrypt(plain, code: code)
             let formatter = DateFormatter()
             formatter.dateFormat = "yyyyMMdd-HHmm"
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("NoahArk-backup-\(formatter.string(from: Date())).json")
             try data.write(to: url, options: .atomic)
             exportURL = url
-            status = "備份檔做好了，存到 iCloud 雲碟"
+            status = "加密備份檔做好了，存到 iCloud 雲碟"
         } catch {
             status = "匯出失敗"
         }
     }
 
-    private func importBackup(from url: URL) {
+    private func importBackup(from url: URL, code: String) {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         do {
             let data = try Data(contentsOf: url)
-            let backup = try JSONDecoder().decode(BackupFile.self, from: data)
+            let plain: Data
+            if let decrypted = try? BackupCrypto.decrypt(data, code: code) {
+                plain = decrypted
+            } else {
+                // 舊版未加密備份也還能匯入
+                plain = data
+            }
+            let backup = try JSONDecoder().decode(BackupFile.self, from: plain)
             for (key, value) in backup.defaults { UserDefaults.standard.set(value, forKey: key) }
             for (key, value) in backup.strings { UserDefaults.standard.set(value, forKey: key) }
-            if let bookmark = backup.bookmark {
-                UserDefaults.standard.set(bookmark, forKey: "noah.diary.bookmark")
-            }
             if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
                 let folder = docs.appendingPathComponent("DiaryImages", isDirectory: true)
                 try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -262,9 +409,10 @@ struct BackupView: View {
                 _ = SharedStore.save(image)
                 WidgetCenter.shared.reloadAllTimelines()
             }
+            MilestoneStore.shared.reload()
             status = "匯入完成，重新打開 App 看資料"
         } catch {
-            status = "匯入失敗，檔案不對"
+            status = "匯入失敗，備份碼不對或檔案不對"
         }
     }
 }
@@ -390,7 +538,7 @@ final class EventKitService: ObservableObject {
         }
     }
 
-    func saveEvent(id: String?, title: String, notes: String, start: Date, end: Date, isAllDay: Bool) async {
+    func saveEvent(id: String?, title: String, location: String, coordinate: CLLocationCoordinate2D?, alarmMinutes: Int?, start: Date, end: Date, isAllDay: Bool) async {
         let event: EKEvent
         if let id, let existing = findEvent(withID: id) {
             event = existing
@@ -399,7 +547,22 @@ final class EventKitService: ObservableObject {
             event.calendar = store.defaultCalendarForNewEvents
         }
         event.title = title
-        event.notes = notes.isEmpty ? nil : notes
+        event.location = location.isEmpty ? nil : location
+        if !location.isEmpty {
+            let structured = EKStructuredLocation(title: location)
+            if let coordinate {
+                structured.geoLocation = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
+            }
+            event.structuredLocation = structured
+        } else {
+            event.structuredLocation = nil
+        }
+        if let alarms = event.alarms {
+            for alarm in alarms { event.removeAlarm(alarm) }
+        }
+        if let alarmMinutes {
+            event.addAlarm(EKAlarm(relativeOffset: TimeInterval(-alarmMinutes * 60)))
+        }
         event.startDate = start
         event.endDate = max(end, start.addingTimeInterval(60))
         event.isAllDay = isAllDay
@@ -1390,6 +1553,7 @@ struct EventsCalendarView: View {
     let onEditEvent: (String) -> Void
 
     @State private var selectedDay: Date
+    @State private var weekOffset = 0
 
     init(eventKit: EventKitService, onEditEvent: @escaping (String) -> Void) {
         self.eventKit = eventKit
@@ -1406,7 +1570,7 @@ struct EventsCalendarView: View {
         let weekday = calendar.component(.weekday, from: today) // 1=週日
         let offsetFromMonday = (weekday + 5) % 7
         let thisMonday = calendar.date(
-            byAdding: .day, value: -offsetFromMonday, to: today
+            byAdding: .day, value: -offsetFromMonday + weekOffset * 7, to: today
         ) ?? today
         let firstDay = calendar.date(byAdding: .day, value: -7, to: thisMonday) ?? thisMonday
         // 只列 5 排（例如 2026/12/18 時列到隔月 10 號那排為止）
@@ -1437,18 +1601,17 @@ struct EventsCalendarView: View {
                         Button {
                             onEditEvent(event.calendarItemIdentifier)
                         } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(event.startDate, format: .dateTime.hour().minute())
-                                    .font(.footnote)
-                                    .foregroundStyle(Theme.pink)
+                            HStack(alignment: .firstTextBaseline, spacing: 12) {
                                 Text(event.title ?? "未命名行程")
                                     .font(.subheadline.bold())
                                     .foregroundStyle(Theme.pink)
-                                if let notes = event.notes, !notes.isEmpty {
-                                    Text(notes)
-                                        .font(.footnote)
+                                    .lineLimit(1)
+                                Spacer()
+                                if !event.isAllDay {
+                                    Text("\(Self.timeText(event.startDate))~\(Self.timeText(event.endDate))")
+                                        .font(.subheadline.monospacedDigit())
                                         .foregroundStyle(Theme.pink)
-                                        .lineLimit(2)
+                                        .lineLimit(1)
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1472,16 +1635,32 @@ struct EventsCalendarView: View {
         .padding(.top, 4)
     }
 
+    private static func timeText(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        return formatter.string(from: date)
+    }
+
     private var calendarCard: some View {
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: Date())
-        let year = calendar.component(.year, from: today)
-        let month = calendar.component(.month, from: today)
+        let year = calendar.component(.year, from: selectedDay)
+        let month = calendar.component(.month, from: selectedDay)
 
-        return VStack(spacing: 10) {
-            Text("\(String(year))年\(month)月")
-                .font(.subheadline.bold())
-                .foregroundStyle(Theme.pink)
+        return VStack(spacing: 6) {
+            HStack {
+                Button { weekOffset -= 1 } label: {
+                    Image(systemName: "chevron.up").foregroundStyle(Theme.pink)
+                }
+                Spacer()
+                Text("\(String(year))年\(month)月")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(Theme.pink)
+                Spacer()
+                Button { weekOffset += 1 } label: {
+                    Image(systemName: "chevron.down").foregroundStyle(Theme.pink)
+                }
+            }
 
             HStack(spacing: 0) {
                 ForEach(["一", "二", "三", "四", "五", "六", "日"], id: \.self) { weekday in
@@ -1494,7 +1673,7 @@ struct EventsCalendarView: View {
 
             LazyVGrid(
                 columns: Array(repeating: GridItem(.flexible()), count: 7),
-                spacing: 6
+                spacing: 3
             ) {
                 ForEach(gridDays, id: \.self) { day in
                     let inMonth = calendar.component(.month, from: day) == month
@@ -1517,7 +1696,7 @@ struct EventsCalendarView: View {
                                 .frame(width: 5, height: 5)
                         }
                         .frame(maxWidth: .infinity)
-                        .frame(height: 42)
+                        .frame(height: 34)
                         .background(isToday ? Theme.pink : Theme.cream)
                         .clipShape(Circle())
                         .overlay {
@@ -1530,8 +1709,18 @@ struct EventsCalendarView: View {
                 }
             }
         }
-        .padding(16)
+        .padding(12)
         .background(Theme.cream)
+        .gesture(
+            DragGesture(minimumDistance: 24)
+                .onEnded { value in
+                    if value.translation.height < -24 {
+                        weekOffset += 1
+                    } else if value.translation.height > 24 {
+                        weekOffset -= 1
+                    }
+                }
+        )
         .clipShape(RoundedRectangle(cornerRadius: 20))
         .overlay {
             RoundedRectangle(cornerRadius: 20)
@@ -1549,6 +1738,7 @@ struct BilingualDateTimePicker: View {
     let title: String
     @Binding var date: Date
     var showsTime: Bool = true
+    var compactEventFormat: Bool = false
     @State private var showingPicker = false
 
     private var dateText: String {
@@ -1559,6 +1749,16 @@ struct BilingualDateTimePicker: View {
         let monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
                           "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
         return "\(year).\(month).\(day)  \(monthNames[month - 1]) \(day), \(year)"
+    }
+
+    private var compactText: String {
+        let calendar = Calendar.current
+        let year = calendar.component(.year, from: date)
+        let month = calendar.component(.month, from: date)
+        let day = calendar.component(.day, from: date)
+        let monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                          "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        return String(format: "%04d.%02d.%02d %@ %@", year, month, day, timeText, "\(monthNames[month - 1])\(day)")
     }
 
     private var timeText: String {
@@ -1577,7 +1777,7 @@ struct BilingualDateTimePicker: View {
                     .foregroundStyle(Theme.pink)
                     .lineLimit(1)
                 Spacer()
-                Text(showsTime ? "\(dateText)  \(timeText)" : dateText)
+                Text(compactEventFormat ? compactText : (showsTime ? "\(dateText)  \(timeText)" : dateText))
                     .font(.footnote.monospacedDigit())
                     .foregroundStyle(Theme.pink)
                     .lineLimit(1)
@@ -1774,6 +1974,7 @@ struct ReminderEditorView: View {
         }
         .padding()
         .background(Theme.cream.ignoresSafeArea())
+        .keyboardDismissToolbar()
         .onAppear {
             if let reminderID, let reminder = eventKit.findReminder(withID: reminderID) {
                 title = reminder.title ?? ""
@@ -1787,15 +1988,51 @@ struct ReminderEditorView: View {
     }
 }
 
+final class LocationSearchModel: NSObject, ObservableObject, MKLocalSearchCompleterDelegate {
+    @Published var results: [MKLocalSearchCompletion] = []
+    private let completer = MKLocalSearchCompleter()
+
+    override init() {
+        super.init()
+        completer.delegate = self
+        completer.resultTypes = [.address, .pointOfInterest]
+    }
+
+    func search(_ query: String) {
+        if query.trimmingCharacters(in: .whitespaces).isEmpty {
+            results = []
+        } else {
+            completer.queryFragment = query
+        }
+    }
+
+    func completerDidUpdateResults(_ completer: MKLocalSearchCompleter) {
+        results = Array(completer.results.prefix(6))
+    }
+
+    func completer(_ completer: MKLocalSearchCompleter, didFailWithError error: Error) {
+        results = []
+    }
+}
+
 struct EventEditorView: View {
     @ObservedObject var eventKit: EventKitService
     let eventID: String?
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @StateObject private var locationSearch = LocationSearchModel()
     @State private var title = ""
-    @State private var notes = ""
+    @State private var location = ""
+    @State private var coordinate: CLLocationCoordinate2D?
+    @State private var alarmMinutes: Int?
     @State private var start = Date().addingTimeInterval(60 * 60)
     @State private var end = Date().addingTimeInterval(2 * 60 * 60)
     @State private var isAllDay = false
+
+    private let alarmOptions: [(String, Int?)] = [
+        ("不通知", nil), ("開始時", 0), ("5 分鐘前", 5), ("15 分鐘前", 15),
+        ("30 分鐘前", 30), ("1 小時前", 60), ("1 天前", 1440)
+    ]
 
     var body: some View {
         ScrollView {
@@ -1815,23 +2052,71 @@ struct EventEditorView: View {
                     .padding()
                     .pinkBorderBox()
 
-                BilingualDateTimePicker(title: "開始", date: $start, showsTime: !isAllDay)
+                BilingualDateTimePicker(title: "開始", date: $start, showsTime: !isAllDay, compactEventFormat: true)
 
-                BilingualDateTimePicker(title: "結束", date: $end, showsTime: !isAllDay)
+                BilingualDateTimePicker(title: "結束", date: $end, showsTime: !isAllDay, compactEventFormat: true)
 
-                TextEditor(text: $notes)
-                    .foregroundStyle(Theme.pink)
-                    .scrollContentBackground(.hidden)
-                    .padding(8)
-                    .frame(minHeight: 120)
-                    .pinkBorderBox()
+                VStack(alignment: .leading, spacing: 10) {
+                    TextField("地點：輸入店家名稱搜尋", text: $location)
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.pink)
+                        .onChange(of: location) { _, newValue in
+                            locationSearch.search(newValue)
+                        }
+
+                    ForEach(Array(locationSearch.results.enumerated()), id: \.offset) { _, result in
+                        Button {
+                            pickLocation(result)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(result.title)
+                                    .font(.subheadline.bold())
+                                    .foregroundStyle(Theme.pink)
+                                if !result.subtitle.isEmpty {
+                                    Text(result.subtitle)
+                                        .font(.footnote)
+                                        .foregroundStyle(Theme.pink)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    if !location.isEmpty {
+                        Button {
+                            openGoogleMaps()
+                        } label: {
+                            Label("在 Google 地圖開啟", systemImage: "map")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(Theme.pink)
+                        }
+                    }
+
+                    HStack {
+                        Text("通知")
+                            .font(.subheadline.bold())
+                            .foregroundStyle(Theme.pink)
+                        Spacer()
+                        Picker("通知", selection: $alarmMinutes) {
+                            ForEach(Array(alarmOptions.enumerated()), id: \.offset) { _, option in
+                                Text(option.0).tag(option.1)
+                            }
+                        }
+                        .tint(Theme.pink)
+                    }
+                }
+                .padding()
+                .pinkBorderBox()
 
                 Button {
                     Task {
                         await eventKit.saveEvent(
                             id: eventID,
                             title: title.isEmpty ? "未命名行程" : title,
-                            notes: notes,
+                            location: location,
+                            coordinate: coordinate,
+                            alarmMinutes: alarmMinutes,
                             start: start,
                             end: end,
                             isAllDay: isAllDay
@@ -1861,14 +2146,49 @@ struct EventEditorView: View {
             .padding()
         }
         .background(Theme.cream.ignoresSafeArea())
+        .keyboardDismissToolbar()
         .onAppear {
             if let eventID, let event = eventKit.findEvent(withID: eventID) {
                 title = event.title ?? ""
-                notes = event.notes ?? ""
+                location = event.location ?? event.structuredLocation?.title ?? ""
+                coordinate = event.structuredLocation?.geoLocation?.coordinate
+                if let alarm = event.alarms?.first {
+                    alarmMinutes = Int(-alarm.relativeOffset / 60)
+                }
                 start = event.startDate
                 end = event.endDate
                 isAllDay = event.isAllDay
             }
+        }
+    }
+
+    private func pickLocation(_ result: MKLocalSearchCompletion) {
+        let request = MKLocalSearch.Request(completion: result)
+        MKLocalSearch(request: request).start { response, _ in
+            DispatchQueue.main.async {
+                if let item = response?.mapItems.first {
+                    let address = item.placemark.title ?? result.subtitle
+                    location = [item.name ?? result.title, address]
+                        .filter { !$0.isEmpty }
+                        .joined(separator: " ")
+                    coordinate = item.placemark.coordinate
+                } else {
+                    location = [result.title, result.subtitle]
+                        .filter { !$0.isEmpty }
+                        .joined(separator: " ")
+                }
+                locationSearch.results = []
+            }
+        }
+    }
+
+    private func openGoogleMaps() {
+        let query = location.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        if let appURL = URL(string: "comgooglemaps://?q=\(query)"),
+           UIApplication.shared.canOpenURL(appURL) {
+            openURL(appURL)
+        } else if let webURL = URL(string: "https://www.google.com/maps/search/?api=1&query=\(query)") {
+            openURL(webURL)
         }
     }
 }
@@ -1919,7 +2239,9 @@ struct DiaryLockView: View {
     private var isSetup: Bool { !pinStore.hasPIN }
 
     var body: some View {
-        VStack(spacing: 20) {
+        ZStack {
+            Theme.cream.ignoresSafeArea()
+            VStack(spacing: 20) {
             Image(systemName: "lock.fill")
                 .font(.system(size: 44))
                 .foregroundStyle(Theme.pink)
@@ -1988,9 +2310,14 @@ struct DiaryLockView: View {
             }
 
             Spacer()
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding()
+            .padding(.top, 40)
         }
-        .padding()
-        .padding(.top, 40)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.cream.ignoresSafeArea())
+        .keyboardDismissToolbar()
         .onAppear {
             // 一進日記先跳 Face ID，辨識不了、點「輸入日記密碼」才出現密碼畫面
             if !isSetup && !triedFaceID {
@@ -2239,10 +2566,7 @@ struct SeasonBook: Identifiable, Equatable {
         let startMonth = calendar.component(.month, from: start)
         let endYear = calendar.component(.year, from: lastDay)
         let endMonth = calendar.component(.month, from: lastDay)
-        if startYear == endYear {
-            return "西元\(startYear)年\(startMonth)月~\(endMonth)月"
-        }
-        return "西元\(startYear)年\(startMonth)月~\(endYear)年\(endMonth)月"
+        return "西元\(startYear)年\(String(format: "%02d", startMonth))月~\(endYear)年\(String(format: "%02d", endMonth))月"
     }
 
     var rocRange: String {
@@ -2251,10 +2575,12 @@ struct SeasonBook: Identifiable, Equatable {
         let startMonth = calendar.component(.month, from: start)
         let endYear = calendar.component(.year, from: lastDay)
         let endMonth = calendar.component(.month, from: lastDay)
-        if startYear == endYear {
-            return "民國\(startYear - 1911)年(\(Self.zodiacName(startYear)))\(startMonth)月~\(endMonth)月"
-        }
-        return "民國\(startYear - 1911)年(\(Self.zodiacName(startYear)))\(startMonth)月~\(endYear - 1911)年(\(Self.zodiacName(endYear)))\(endMonth)月"
+        return "民國\(startYear - 1911)年(\(Self.zodiacName(startYear)))\(String(format: "%02d", startMonth))月~\(endYear - 1911)年(\(Self.zodiacName(endYear)))\(String(format: "%02d", endMonth))月"
+    }
+
+    var zodiacImageName: String {
+        let names = ["monkey", "rooster", "dog", "pig", "rat", "ox", "tiger", "rabbit", "dragon", "snake", "horse", "goat"]
+        return "zodiac-\(names[((coverYear % 12) + 12) % 12])"
     }
 
     var coverLines: [String] {
@@ -2379,6 +2705,8 @@ struct DiaryView: View {
                 bookshelf
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.cream.ignoresSafeArea())
         .creamPage(title: "今日片段")
         .navigationBarBackButtonHidden(unlocked && selectedBook != nil)
         .toolbar {
@@ -2421,8 +2749,11 @@ struct DiaryView: View {
                 }
             }
             .padding(.horizontal, 24)
-            .padding(.vertical, 32)
+            .padding(.vertical, 24)
+            .frame(maxHeight: .infinity)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.cream.ignoresSafeArea())
     }
 }
 
@@ -2430,57 +2761,42 @@ struct BookCoverView: View {
     let book: SeasonBook
 
     var body: some View {
-        HStack(spacing: 0) {
-            // 書脊
-            Rectangle()
-                .fill(Theme.cream.opacity(0.35))
-                .frame(width: 10)
+        VStack(spacing: 14) {
+            Text(book.title)
+                .font(.system(size: 34, weight: .bold))
+                .foregroundStyle(Theme.cream)
+                .multilineTextAlignment(.center)
             VStack(spacing: 6) {
-                Text(book.title)
-                    .font(.system(size: 34, weight: .bold))
-                    .foregroundStyle(Theme.cream)
-                Spacer().frame(height: 10)
-                ForEach(Array(book.coverLines.enumerated()), id: \.offset) { _, line in
-                    Text(line)
-                        .font(.footnote)
-                        .foregroundStyle(Theme.cream)
-                        .multilineTextAlignment(.center)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.7)
-                }
-                Spacer().frame(height: 10)
+                Text(book.westernRange)
+                Text(book.rocRange)
+            }
+            .font(.footnote)
+            .foregroundStyle(Theme.cream)
+            .multilineTextAlignment(.center)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            if let path = Bundle.main.path(forResource: book.zodiacImageName, ofType: "jpg"),
+               let image = UIImage(contentsOfFile: path) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 200, height: 110)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+            } else {
                 Text(book.zodiacEmoji)
                     .font(.system(size: 56))
-                Spacer()
-                Text(String(book.coverYear))
-                    .font(.headline)
-                    .foregroundStyle(Theme.cream)
             }
-            .padding(.vertical, 24)
-            .padding(.horizontal, 16)
-            .frame(maxWidth: .infinity)
+            Spacer()
+            Text(String(book.coverYear))
+                .font(.headline)
+                .foregroundStyle(Theme.cream)
         }
+        .padding(.vertical, 24)
+        .padding(.horizontal, 16)
         .frame(width: 250, height: 380)
         .background(Theme.pink)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .shadow(color: Theme.pink.opacity(0.45), radius: 12, x: 0, y: 8)
-    }
-}
-
-enum DiaryBookmark {
-    private static let key = "noah.diary.bookmark"
-    static var day: Date? {
-        get {
-            let value = UserDefaults.standard.double(forKey: key)
-            return value > 0 ? Date(timeIntervalSince1970: value) : nil
-        }
-        set {
-            if let newValue {
-                UserDefaults.standard.set(newValue.timeIntervalSince1970, forKey: key)
-            } else {
-                UserDefaults.standard.removeObject(forKey: key)
-            }
-        }
     }
 }
 
@@ -2542,19 +2858,7 @@ struct DiaryBookView: View {
                     .font(.subheadline.bold())
                     .foregroundStyle(Theme.pink)
                 Spacer()
-                Button {
-                    if let bookmark = DiaryBookmark.day,
-                       bookmark >= book.start && bookmark < book.end {
-                        selectedDay = Calendar.current.startOfDay(for: bookmark)
-                        showingCalendar = false
-                    } else if let lastWrittenDay {
-                        selectedDay = lastWrittenDay
-                        showingCalendar = false
-                    }
-                } label: {
-                    Image(systemName: "bookmark.fill")
-                        .foregroundStyle(Theme.pink)
-                }
+                Color.clear.frame(width: 60, height: 1)
             }
 
             HStack(spacing: 12) {
@@ -2571,17 +2875,7 @@ struct DiaryBookView: View {
                     showingCalendar = false
                 }
             } else {
-                TabView(selection: $selectedDay) {
-                    ForEach(days, id: \.self) { day in
-                        DiaryPageView(
-                            store: store,
-                            day: day,
-                            isSelected: Calendar.current.isDate(day, inSameDayAs: selectedDay)
-                        )
-                        .tag(day)
-                    }
-                }
-                .tabViewStyle(.page(indexDisplayMode: .never))
+                DiaryPageCurlView(store: store, days: days, selectedDay: $selectedDay)
             }
         }
         .padding(.horizontal)
@@ -2690,13 +2984,376 @@ struct DiaryCalendarView: View {
                         .opacity(isFuture ? 0.35 : 1)
                     }
                     .disabled(isFuture)
-                    .contextMenu {
-                        Button {
-                            DiaryBookmark.day = day
-                        } label: {
-                            Label("書籤夾在這天", systemImage: "bookmark")
-                        }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - 紀念日 / 倒數日
+
+struct MilestoneItem: Identifiable, Codable {
+    var id = UUID()
+    var name: String
+    var date: Date
+    var isCountdown: Bool
+    var repeatUnit: String = "months"
+    var repeatCount: Int = 1
+    var imageFile: String?
+
+    init(id: UUID = UUID(), name: String, date: Date, isCountdown: Bool,
+         repeatUnit: String = "months", repeatCount: Int = 1, imageFile: String? = nil) {
+        self.id = id
+        self.name = name
+        self.date = date
+        self.isCountdown = isCountdown
+        self.repeatUnit = repeatUnit
+        self.repeatCount = repeatCount
+        self.imageFile = imageFile
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+        date = try container.decodeIfPresent(Date.self, forKey: .date) ?? Date()
+        isCountdown = try container.decodeIfPresent(Bool.self, forKey: .isCountdown) ?? false
+        repeatUnit = try container.decodeIfPresent(String.self, forKey: .repeatUnit) ?? "months"
+        repeatCount = try container.decodeIfPresent(Int.self, forKey: .repeatCount) ?? 1
+        imageFile = try container.decodeIfPresent(String.self, forKey: .imageFile)
+    }
+
+    static let repeatOptions: [(String, String)] = [
+        ("days", "日"), ("weeks", "週"), ("biweekly", "雙週"), ("months", "月"),
+        ("bimonthly", "雙月"), ("quarterly", "季"), ("halfYearly", "半年"), ("yearly", "年")
+    ]
+
+    func nextOccurrence(onOrAfter day: Date) -> Date {
+        let calendar = Calendar.current
+        let target = calendar.startOfDay(for: day)
+        var occurrence = calendar.startOfDay(for: date)
+        var guardCount = 0
+        while occurrence < target && guardCount < 10000 {
+            guardCount += 1
+            let count = max(repeatCount, 1)
+            let next: Date?
+            switch repeatUnit {
+            case "days":
+                next = calendar.date(byAdding: .day, value: count, to: occurrence)
+            case "weeks":
+                next = calendar.date(byAdding: .day, value: 7 * count, to: occurrence)
+            case "biweekly":
+                next = calendar.date(byAdding: .day, value: 14 * count, to: occurrence)
+            case "bimonthly":
+                next = calendar.date(byAdding: .month, value: 2 * count, to: occurrence)
+            case "quarterly":
+                next = calendar.date(byAdding: .month, value: 3 * count, to: occurrence)
+            case "halfYearly":
+                next = calendar.date(byAdding: .month, value: 6 * count, to: occurrence)
+            case "yearly":
+                next = calendar.date(byAdding: .month, value: 12 * count, to: occurrence)
+            default:
+                next = calendar.date(byAdding: .month, value: count, to: occurrence)
+            }
+            guard let next else { break }
+            occurrence = calendar.startOfDay(for: next)
+        }
+        return occurrence
+    }
+
+    func displayText(on day: Date) -> String {
+        let calendar = Calendar.current
+        let target = calendar.startOfDay(for: day)
+        if isCountdown {
+            let next = nextOccurrence(onOrAfter: target)
+            let days = calendar.dateComponents([.day], from: target, to: next).day ?? 0
+            return days == 0 ? "就是今天" : "還剩 \(days) 天"
+        }
+        let start = calendar.startOfDay(for: date)
+        guard start <= target else { return "還沒開始" }
+        let parts = calendar.dateComponents([.year, .month, .day], from: start, to: target)
+        let years = parts.year ?? 0
+        let months = parts.month ?? 0
+        let days = parts.day ?? 0
+        if years == 0 && months == 0 {
+            return "\(days + 1) 天"
+        }
+        var text = ""
+        if years > 0 { text += "\(years) 年" }
+        if months > 0 || years > 0 { text += "\(months) 個月" }
+        text += "\(days) 天"
+        return text
+    }
+
+    var dateText: String {
+        let calendar = Calendar.current
+        let year = calendar.component(.year, from: date)
+        let month = calendar.component(.month, from: date)
+        let day = calendar.component(.day, from: date)
+        let weekdays = ["週日", "週一", "週二", "週三", "週四", "週五", "週六"]
+        let weekday = weekdays[calendar.component(.weekday, from: date) - 1]
+        return String(format: "%04d/%02d/%02d(%@)", year, month, day, weekday)
+    }
+}
+
+final class MilestoneStore: ObservableObject {
+    static let shared = MilestoneStore()
+    @Published var items: [MilestoneItem] = [] {
+        didSet { save() }
+    }
+    private let key = "noah.milestones.v1"
+    private var isLoading = false
+
+    init() { reload() }
+
+    func reload() {
+        isLoading = true
+        if let data = UserDefaults.standard.data(forKey: key),
+           let decoded = try? JSONDecoder().decode([MilestoneItem].self, from: data) {
+            items = decoded
+        } else {
+            items = []
+        }
+        isLoading = false
+    }
+
+    func upsert(_ item: MilestoneItem) {
+        if let index = items.firstIndex(where: { $0.id == item.id }) {
+            items[index] = item
+        } else {
+            items.append(item)
+        }
+    }
+
+    func delete(_ item: MilestoneItem) {
+        items.removeAll { $0.id == item.id }
+    }
+
+    func recordToday(_ item: MilestoneItem, on day: Date) {
+        var copy = item
+        copy.date = Calendar.current.startOfDay(for: day)
+        upsert(copy)
+    }
+
+    private func save() {
+        guard !isLoading else { return }
+        if let data = try? JSONEncoder().encode(items) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+}
+
+struct MilestoneSectionView: View {
+    let day: Date
+    @ObservedObject private var store = MilestoneStore.shared
+    @State private var editingItem: MilestoneItem?
+    @State private var showingNew = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("紀念日・倒數日")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(Theme.pink)
+                Spacer()
+                Button {
+                    showingNew = true
+                } label: {
+                    Image(systemName: "plus.circle.fill")
+                        .foregroundStyle(Theme.pink)
+                }
+            }
+            if store.items.isEmpty {
+                Text("點右上角 + 新增，例如生日、美甲、繳費日")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.pink)
+            } else {
+                LazyVGrid(
+                    columns: [GridItem(.flexible()), GridItem(.flexible())],
+                    spacing: 12
+                ) {
+                    ForEach(store.items) { item in
+                        card(item)
                     }
+                }
+            }
+        }
+        .sheet(isPresented: $showingNew) {
+            MilestoneEditorView(item: nil, defaultDay: day)
+        }
+        .sheet(item: $editingItem) { item in
+            MilestoneEditorView(item: item, defaultDay: day)
+        }
+    }
+
+    private func card(_ item: MilestoneItem) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                if let imageFile = item.imageFile {
+                    DiaryImageThumbnail(file: imageFile)
+                        .frame(width: 36, height: 36)
+                        .clipShape(Circle())
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.name)
+                        .font(.subheadline.bold())
+                        .foregroundStyle(Theme.pink)
+                        .lineLimit(1)
+                    Text(item.isCountdown ? "倒數日" : item.dateText)
+                        .font(.caption2)
+                        .foregroundStyle(Theme.pink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                }
+                Spacer()
+            }
+            Text(item.displayText(on: day))
+                .font(.headline.bold())
+                .foregroundStyle(Theme.pink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            if !item.isCountdown {
+                Button {
+                    store.recordToday(item, on: day)
+                } label: {
+                    Text("今天記錄")
+                        .font(.caption.bold())
+                        .foregroundStyle(Theme.cream)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .background(Theme.pink)
+                        .clipShape(Capsule())
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .pinkBorderBox()
+        .contentShape(Rectangle())
+        .onTapGesture {
+            editingItem = item
+        }
+    }
+}
+
+struct MilestoneEditorView: View {
+    let item: MilestoneItem?
+    let defaultDay: Date
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var date = Date()
+    @State private var isCountdown = false
+    @State private var repeatUnit = "months"
+    @State private var repeatCount = 1
+    @State private var imageFile: String?
+    @State private var showingPhotoPicker = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                PageTitle(title: item == nil ? "新增紀念日・倒數日" : "編輯紀念日・倒數日")
+                    .font(.headline)
+
+                Picker("種類", selection: $isCountdown) {
+                    Text("紀念日").tag(false)
+                    Text("倒數日").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .tint(Theme.pink)
+
+                TextField("名稱，例如美甲、媽媽、電話費", text: $name)
+                    .font(.headline)
+                    .foregroundStyle(Theme.pink)
+                    .padding()
+                    .pinkBorderBox()
+
+                BilingualDateTimePicker(
+                    title: isCountdown ? "第一次日期" : "開始日期",
+                    date: $date,
+                    showsTime: false
+                )
+
+                if isCountdown {
+                    HStack {
+                        Text("重複")
+                            .font(.subheadline.bold())
+                            .foregroundStyle(Theme.pink)
+                        Spacer()
+                        Text("每")
+                            .foregroundStyle(Theme.pink)
+                        Stepper("\(repeatCount)", value: $repeatCount, in: 1...99)
+                            .foregroundStyle(Theme.pink)
+                            .fixedSize()
+                        Picker("單位", selection: $repeatUnit) {
+                            ForEach(MilestoneItem.repeatOptions, id: \.0) { option in
+                                Text(option.1).tag(option.0)
+                            }
+                        }
+                        .tint(Theme.pink)
+                    }
+                    .padding()
+                    .pinkBorderBox()
+                }
+
+                Button {
+                    showingPhotoPicker = true
+                } label: {
+                    Label(imageFile == nil ? "加入照片（可不加）" : "換照片", systemImage: "photo")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(Theme.pink)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .pinkBorderBox()
+                }
+
+                Button {
+                    var saved = item ?? MilestoneItem(name: "", date: date, isCountdown: isCountdown)
+                    saved.name = name.isEmpty ? "未命名" : name
+                    saved.date = Calendar.current.startOfDay(for: date)
+                    saved.isCountdown = isCountdown
+                    saved.repeatUnit = repeatUnit
+                    saved.repeatCount = repeatCount
+                    saved.imageFile = imageFile
+                    MilestoneStore.shared.upsert(saved)
+                    dismiss()
+                } label: {
+                    PinkButtonLabel(title: "儲存", systemImage: "checkmark")
+                }
+
+                if let item {
+                    Button {
+                        MilestoneStore.shared.delete(item)
+                        dismiss()
+                    } label: {
+                        Text("刪除")
+                            .font(.subheadline.bold())
+                            .foregroundStyle(Theme.pink)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 14)
+                            .pinkBorderBox()
+                    }
+                }
+            }
+            .padding()
+        }
+        .background(Theme.cream.ignoresSafeArea())
+        .keyboardDismissToolbar()
+        .onAppear {
+            if let item {
+                name = item.name
+                date = item.date
+                isCountdown = item.isCountdown
+                repeatUnit = item.repeatUnit
+                repeatCount = item.repeatCount
+                imageFile = item.imageFile
+            } else {
+                date = defaultDay
+            }
+        }
+        .sheet(isPresented: $showingPhotoPicker) {
+            DiaryPhotoPicker { picked in
+                if let first = picked.first {
+                    imageFile = first.imageFile
                 }
             }
         }
@@ -2710,7 +3367,6 @@ struct DiaryPageView: View {
 
     @State private var showingPhotoPicker = false
     @State private var viewingImage: String?
-    @State private var bookmarkDay: Date? = DiaryBookmark.day
 
     private var entryBinding: Binding<DiaryEntry> {
         Binding(
@@ -2723,34 +3379,24 @@ struct DiaryPageView: View {
     }
 
     var body: some View {
-        if !isSelected {
-            VStack(spacing: 12) {
-                Text(dayText)
-                    .font(.subheadline.bold())
-                    .foregroundStyle(Theme.pink)
-                Spacer()
-            }
-            .padding(.top, 24)
-        } else {
-            pageContent
-        }
-    }
-
-    private var isBookmarked: Bool {
-        guard let bookmarkDay else { return false }
-        return Calendar.current.isDate(bookmarkDay, inSameDayAs: day)
+        pageContent
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(Theme.cream.ignoresSafeArea())
     }
 
     private var dayText: String {
-        day.formatted(
-            Date.FormatStyle(date: .long, time: .omitted)
-                .locale(Locale(identifier: "zh_TW"))
+        let calendar = Calendar.current
+        return String(
+            format: "%04d.%02d.%02d",
+            calendar.component(.year, from: day),
+            calendar.component(.month, from: day),
+            calendar.component(.day, from: day)
         )
     }
 
-    private var timeText: String {
+    private var timeText: String? {
         guard let firstTypedAt = entryBinding.wrappedValue.firstTypedAt else {
-            return "--:--:--"
+            return nil
         }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "zh_TW")
@@ -2759,74 +3405,75 @@ struct DiaryPageView: View {
     }
 
     private var pageContent: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(dayText)
-                    .font(.headline)
-                    .foregroundStyle(Theme.pink)
-                Spacer()
-                Text(timeText)
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(Theme.pink)
-                Button {
-                    if isBookmarked {
-                        DiaryBookmark.day = nil
-                        bookmarkDay = nil
-                    } else {
-                        let target = Calendar.current.startOfDay(for: day)
-                        DiaryBookmark.day = target
-                        bookmarkDay = target
-                    }
-                } label: {
-                    Image(systemName: isBookmarked ? "bookmark.fill" : "bookmark")
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(dayText)
+                        .font(.headline)
                         .foregroundStyle(Theme.pink)
+                    Spacer()
+                    if let timeText {
+                        Text(timeText)
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(Theme.pink)
+                    }
                 }
-            }
 
-            if !entryBinding.wrappedValue.imageFiles.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 12) {
-                        ForEach(entryBinding.wrappedValue.imageFiles, id: \.self) { file in
-                            ZStack(alignment: .topTrailing) {
-                                Button {
-                                    viewingImage = file
-                                } label: {
-                                    DiaryImageThumbnail(file: file)
+                if !entryBinding.wrappedValue.imageFiles.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 12) {
+                            ForEach(entryBinding.wrappedValue.imageFiles, id: \.self) { file in
+                                ZStack(alignment: .topTrailing) {
+                                    Button {
+                                        viewingImage = file
+                                    } label: {
+                                        DiaryImageThumbnail(file: file)
+                                    }
+                                    Button {
+                                        removeImage(file)
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .foregroundStyle(Theme.pink)
+                                            .background(Theme.cream)
+                                            .clipShape(Circle())
+                                    }
+                                    .offset(x: 6, y: -6)
                                 }
-                                Button {
-                                    removeImage(file)
-                                } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                        .foregroundStyle(Theme.pink)
-                                        .background(Theme.cream)
-                                        .clipShape(Circle())
-                                }
-                                .offset(x: 6, y: -6)
                             }
                         }
+                        .padding(.vertical, 6)
                     }
-                    .padding(.vertical, 6)
                 }
-            }
 
-            TextEditor(text: bodyBinding)
-                .foregroundStyle(Theme.pink)
-                .scrollContentBackground(.hidden)
-                .padding(8)
-                .pinkBorderBox()
+                GeometryReader { geometry in
+                    // 一行 15 個中文字，左右空白平均
+                    let fontSize = max((geometry.size.width - 36) / 15, 12)
+                    TextEditor(text: bodyBinding)
+                        .font(.system(size: fontSize))
+                        .foregroundStyle(Theme.pink)
+                        .scrollContentBackground(.hidden)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 8)
+                        .pinkBorderBox()
+                }
+                .frame(height: 230)
 
-            Button {
-                showingPhotoPicker = true
-            } label: {
-                Label("加入照片", systemImage: "photo.badge.plus")
-                    .font(.subheadline.bold())
-                    .foregroundStyle(Theme.pink)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .pinkBorderBox()
+                Button {
+                    showingPhotoPicker = true
+                } label: {
+                    Label("加入照片", systemImage: "photo.badge.plus")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(Theme.pink)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .pinkBorderBox()
+                }
+
+                MilestoneSectionView(day: day)
             }
+            .padding(.vertical, 8)
+            .padding(.horizontal, 2)
         }
-        .padding(.vertical, 8)
         .sheet(isPresented: $showingPhotoPicker) {
             DiaryPhotoPicker { picked in
                 addPickedPhotos(picked)
@@ -2872,6 +3519,116 @@ struct DiaryPageView: View {
             }
         }
         store.upsert(entry)
+    }
+}
+
+// 翻書捲頁效果
+final class DiaryPageHostingController: UIHostingController<DiaryPageView> {
+    var dayIndex = 0
+}
+
+struct DiaryPageCurlView: UIViewControllerRepresentable {
+    @ObservedObject var store: DiaryStore
+    let days: [Date]
+    @Binding var selectedDay: Date
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIViewController(context: Context) -> UIPageViewController {
+        let controller = UIPageViewController(
+            transitionStyle: .pageCurl,
+            navigationOrientation: .horizontal,
+            options: nil
+        )
+        controller.dataSource = context.coordinator
+        controller.delegate = context.coordinator
+        controller.view.backgroundColor = UIColor(
+            red: 253 / 255, green: 248 / 255, blue: 244 / 255, alpha: 1
+        )
+        let index = context.coordinator.index(of: selectedDay)
+        controller.setViewControllers(
+            [context.coordinator.page(at: index)],
+            direction: .forward,
+            animated: false
+        )
+        context.coordinator.currentIndex = index
+        return controller
+    }
+
+    func updateUIViewController(_ controller: UIPageViewController, context: Context) {
+        context.coordinator.parent = self
+        let index = context.coordinator.index(of: selectedDay)
+        if index != context.coordinator.currentIndex {
+            let direction: UIPageViewController.NavigationDirection =
+                index > context.coordinator.currentIndex ? .forward : .reverse
+            context.coordinator.currentIndex = index
+            controller.setViewControllers(
+                [context.coordinator.page(at: index)],
+                direction: direction,
+                animated: false
+            )
+        }
+    }
+
+    final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
+        var parent: DiaryPageCurlView
+        var currentIndex = 0
+
+        init(parent: DiaryPageCurlView) {
+            self.parent = parent
+        }
+
+        func index(of day: Date) -> Int {
+            parent.days.firstIndex {
+                Calendar.current.isDate($0, inSameDayAs: day)
+            } ?? max(parent.days.count - 1, 0)
+        }
+
+        func page(at index: Int) -> DiaryPageHostingController {
+            let safeIndex = min(max(index, 0), max(parent.days.count - 1, 0))
+            let day = parent.days.isEmpty ? Date() : parent.days[safeIndex]
+            let controller = DiaryPageHostingController(
+                rootView: DiaryPageView(store: parent.store, day: day, isSelected: true)
+            )
+            controller.dayIndex = safeIndex
+            controller.view.backgroundColor = UIColor(
+                red: 253 / 255, green: 248 / 255, blue: 244 / 255, alpha: 1
+            )
+            return controller
+        }
+
+        func pageViewController(
+            _ pageViewController: UIPageViewController,
+            viewControllerBefore viewController: UIViewController
+        ) -> UIViewController? {
+            guard let current = viewController as? DiaryPageHostingController,
+                  current.dayIndex > 0 else { return nil }
+            return page(at: current.dayIndex - 1)
+        }
+
+        func pageViewController(
+            _ pageViewController: UIPageViewController,
+            viewControllerAfter viewController: UIViewController
+        ) -> UIViewController? {
+            guard let current = viewController as? DiaryPageHostingController,
+                  current.dayIndex < parent.days.count - 1 else { return nil }
+            return page(at: current.dayIndex + 1)
+        }
+
+        func pageViewController(
+            _ pageViewController: UIPageViewController,
+            didFinishAnimating finished: Bool,
+            previousViewControllers: [UIViewController],
+            transitionCompleted completed: Bool
+        ) {
+            guard completed,
+                  let current = pageViewController.viewControllers?.first as? DiaryPageHostingController,
+                  parent.days.indices.contains(current.dayIndex) else { return }
+            currentIndex = current.dayIndex
+            parent.selectedDay = parent.days[current.dayIndex]
+        }
     }
 }
 
