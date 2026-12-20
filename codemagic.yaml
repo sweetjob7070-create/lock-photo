@@ -107,7 +107,7 @@ workflows:
           xcode-project build-ipa \
             --project LockPhoto.xcodeproj \
             --scheme LockPhoto \
-            --export-options-plist "$HOME/export_options.plist"
+            --export-options-plist "$HOME/export_options.plist" --disable-xcpretty
           ls -lh build/ios/ipa/
     artifacts:
       - build/ios/ipa/*.ipa
