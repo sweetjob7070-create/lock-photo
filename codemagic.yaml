@@ -56,3 +56,59 @@ workflows:
           ls -lh LockPhoto-unsigned.ipa
     artifacts:
       - build/LockPhoto-unsigned.ipa
+  lockphoto-signed:
+    name: Noah Ark signed IPA (ad hoc)
+    max_build_duration: 30
+    instance_type: mac_mini_m2
+    integrations:
+      app_store_connect: NoahArk
+    environment:
+      xcode: latest
+      ios_signing:
+        distribution_type: ad_hoc
+        bundle_identifier: tw.naicha.lockphoto
+    scripts:
+      - name: Generate assets
+        script: |
+          mkdir -p LockPhoto/Assets.xcassets/AppIcon.appiconset LockPhoto/Zodiac
+          base64 -D -i AppIcon-1024.png.b64 -o LockPhoto/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
+          base64 -D -i AppIcon-1024-dark.png.b64 -o LockPhoto/Assets.xcassets/AppIcon.appiconset/AppIcon-1024-dark.png
+          base64 -D -i AppIcon-1024-tinted.png.b64 -o LockPhoto/Assets.xcassets/AppIcon.appiconset/AppIcon-1024-tinted.png
+          for name in rat ox tiger rabbit dragon snake horse goat monkey rooster dog pig; do
+            base64 -D -i "zodiac-$name.jpg.b64" -o "LockPhoto/Zodiac/zodiac-$name.jpg"
+          done
+          base64 -D -i NoahHand-Regular.ttf.b64 -o LockPhoto/NoahHand-Regular.ttf
+          base64 -D -i NoahHand-Medium.ttf.b64 -o LockPhoto/NoahHand-Medium.ttf
+      - name: Generate project
+        script: |
+          brew install xcodegen
+          xcodegen generate
+      - name: Ensure bundle IDs and capabilities
+        script: |
+          set -e
+          ensure_id() {
+            BID="$1"; shift
+            app-store-connect bundle-ids create "$BID" --platform IOS || true
+            RID=$(app-store-connect --json bundle-ids list --bundle-id-identifier "$BID" --strict-match-identifier | python3 -c 'import json,sys; d=json.load(sys.stdin); items=d if isinstance(d,list) else d.get("data",d.get("items",[])); print(items[0]["id"])')
+            echo "$BID resource $RID"
+            app-store-connect bundle-ids enable-capabilities "$RID" --capability "$@" || true
+            app-store-connect bundle-ids capabilities "$RID" || true
+          }
+          ensure_id tw.naicha.lockphoto HealthKit "App Groups"
+          ensure_id tw.naicha.lockphoto.widget "App Groups"
+      - name: Set up signing
+        script: |
+          keychain initialize
+          app-store-connect fetch-signing-files tw.naicha.lockphoto --type IOS_APP_ADHOC --create --delete-stale-profiles
+          app-store-connect fetch-signing-files tw.naicha.lockphoto.widget --type IOS_APP_ADHOC --create --delete-stale-profiles
+          keychain add-certificates
+          xcode-project use-profiles --project LockPhoto.xcodeproj
+      - name: Build signed IPA
+        script: |
+          xcode-project build-ipa \
+            --project LockPhoto.xcodeproj \
+            --scheme LockPhoto \
+            --export-options-plist "$HOME/export_options.plist"
+          ls -lh build/ios/ipa/
+    artifacts:
+      - build/ios/ipa/*.ipa
