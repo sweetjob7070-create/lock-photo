@@ -2930,13 +2930,23 @@ struct BookCoverView: View {
     let book: SeasonBook
 
     var body: some View {
-        // 32 開書本比例 5:8，跟生肖圖同比例，整張圖不裁切
-        let width: CGFloat = 250
-        let height: CGFloat = 250 * 8 / 5
-        let spineWidth: CGFloat = 22
+        // 書本比例跟著封面圖走 1414x2000，整張圖不裁切
+        // 圖本身已有書脊縫頁線，不再疊加
+        let width: CGFloat = 260
+        let height: CGFloat = width * 2000 / 1414
+        // 文字以使用者標的兩條紅線之間置中 (中心約在寬度的 52%)
+        let centerX: CGFloat = width * 0.52
+        let titleSize: CGFloat = width * 110 / 1414
+        let subSize: CGFloat = width * 52 / 1414
+        let daysSize: CGFloat = width * 48 / 1414
+        // 民國那行的寬度，用來讓「天」跟最後的「月」右邊對齊
+        let rocFont = UIFont(name: "LXGWWenKaiTC-Regular", size: subSize)
+            ?? UIFont.systemFont(ofSize: subSize)
+        let rocWidth = (book.rocRange as NSString)
+            .size(withAttributes: [.font: rocFont]).width
+        let rightEdge: CGFloat = centerX + rocWidth / 2
 
-        ZStack {
-            // 整本封面就是生肖圖，依標題年份的生肖換圖（12 張已統一 500x800 畫布）
+        ZStack(alignment: .topLeading) {
             if let path = Bundle.main.path(forResource: book.zodiacImageName, ofType: "jpg"),
                let image = UIImage(contentsOfFile: path) {
                 Image(uiImage: image)
@@ -2945,80 +2955,49 @@ struct BookCoverView: View {
                     .frame(width: width, height: height)
             } else {
                 Theme.pink
+                    .frame(width: width, height: height)
                 Text(book.zodiacEmoji)
                     .font(.system(size: 72))
-                    .offset(y: 70)
+                    .position(x: centerX, y: height * 0.65)
             }
 
-            // 書脊柔和陰影＋縫頁線（左側 spineWidth 處一條細線，旁邊高光）
-            HStack(spacing: 0) {
-                LinearGradient(
-                    colors: [Color.black.opacity(0.14), Color.white.opacity(0.16), Color.clear],
-                    startPoint: .leading, endPoint: .trailing
-                )
-                .frame(width: spineWidth + 14)
-                .blur(radius: 5)
-                Spacer()
-            }
-            HStack(spacing: 0) {
-                Spacer().frame(width: spineWidth)
-                Rectangle()
-                    .fill(Color.black.opacity(0.18))
-                    .frame(width: 1)
-                Rectangle()
-                    .fill(Color.white.opacity(0.35))
-                    .frame(width: 1.5)
-                Spacer()
-            }
+            // 封面字:手寫體 (霞鶩文楷 TC，字型已包進 App)
+            // 整體往下移半個標題字後的位置，跟模擬圖一致
+            Text(book.fullTitle)
+                .font(Theme.handwriting(size: titleSize, bold: true))
+                .foregroundStyle(book.coverTextColor)
+                .lineLimit(1)
+                .fixedSize()
+                .position(x: centerX, y: height * 235 / 2000)
+            Text(book.westernRange)
+                .font(Theme.handwriting(size: subSize))
+                .foregroundStyle(book.coverTextColor)
+                .lineLimit(1)
+                .fixedSize()
+                .position(x: centerX, y: height * 485 / 2000)
+            Text(book.rocRange)
+                .font(Theme.handwriting(size: subSize))
+                .foregroundStyle(book.coverTextColor)
+                .lineLimit(1)
+                .fixedSize()
+                .position(x: centerX, y: height * 585 / 2000)
 
-            // 文字以縫頁線到右邊緣置中，只放在上半部空白區，不壓到動物
-            VStack(spacing: 0) {
-                Text(book.fullTitle)
-                    .font(Theme.handwriting(size: 30, bold: true))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                // 標題後空兩行
-                Text(book.westernRange)
-                    .font(Theme.handwriting(size: 14))
-                    .padding(.top, 32)
-                // 再空一行
-                Text(book.rocRange)
-                    .font(Theme.handwriting(size: 14))
-                    .padding(.top, 16)
-                Spacer()
-            }
-            .foregroundStyle(book.coverTextColor)
-            .multilineTextAlignment(.center)
-            .lineLimit(1)
-            .minimumScaleFactor(0.6)
-            .frame(width: width - spineWidth)
-            .offset(x: spineWidth / 2)
-            .padding(.top, 24)
-
-            // 右下角：此季總天數，下方小小的已過百分比
+            // 天數與百分比:貓頭上方右邊，「天」跟民國行最後的「月」對齊
             VStack(alignment: .trailing, spacing: 2) {
-                Spacer()
                 Text("\(book.totalDays)天")
-                    .font(Theme.handwriting(size: 17, bold: true))
+                    .font(Theme.handwriting(size: daysSize, bold: true))
                 Text("\(book.elapsedPercent)%")
-                    .font(Theme.handwriting(size: 12))
+                    .font(Theme.handwriting(size: daysSize))
             }
             .foregroundStyle(book.coverTextColor)
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .padding(.trailing, 14)
-            .padding(.bottom, 12)
-
-            // 柔和內側高光，做出書本凹凸感（不用硬線）
-            RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(Color.white.opacity(0.35), lineWidth: 2)
-                .blur(radius: 2)
-                .padding(1)
-            RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(Color.black.opacity(0.08), lineWidth: 2)
-                .blur(radius: 3)
+            .fixedSize()
+            .position(
+                x: rightEdge - daysSize * 1.1,
+                y: height * 790 / 2000
+            )
         }
         .frame(width: width, height: height)
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
         .shadow(color: Color.black.opacity(0.16), radius: 18, x: 0, y: 10)
         .shadow(color: Theme.pink.opacity(0.18), radius: 8, x: 0, y: 4)
     }
@@ -3699,7 +3678,7 @@ struct MilestoneEditorView: View {
                 Button {
                     showingPhotoPicker = true
                 } label: {
-                    Label(imageFile == nil ? "加入照片（可不加）" : "換照片", systemImage: "photo")
+                    Label(imageFile == nil ? "加入照片(可不加)" : "換照片", systemImage: "photo")
                         .font(.subheadline.bold())
                         .foregroundStyle(Theme.pink)
                         .frame(maxWidth: .infinity)
@@ -5070,6 +5049,14 @@ struct PeriodView: View {
                 .padding(.horizontal)
                 .padding(.top, 12)
 
+            PeriodCalendarView(
+                records: sorted,
+                nextPredicted: nextPredicted,
+                averageCycleDays: Int(averageCycle.rounded()),
+                averageLength: averageLength
+            )
+            .padding(.horizontal)
+
             if sorted.isEmpty {
                 Text("還沒有紀錄，點右上角 + 記錄這次開始日")
                     .foregroundStyle(Theme.pink)
@@ -5150,10 +5137,10 @@ struct PeriodView: View {
                     [.day], from: calendar.startOfDay(for: Date()), to: next
                 ).day ?? 0
 
-                Text("下次預估 \(NoahDate.text(next))（\(daysLeft >= 0 ? "還有 \(daysLeft) 天" : "已過 \(abs(daysLeft)) 天")）")
+                Text("下次預估 \(NoahDate.text(next))(\(daysLeft >= 0 ? "還有 \(daysLeft) 天" : "已過 \(abs(daysLeft)) 天"))")
                     .font(.subheadline.bold())
                     .foregroundStyle(Theme.pink)
-                Text("平均週期 \(String(format: "%.1f", averageCycle)) 天（共 \(cycleGaps.count) 個樣本）· 平均經期 \(averageLength) 天")
+                Text("平均週期 \(String(format: "%.1f", averageCycle)) 天(共 \(cycleGaps.count) 個樣本)· 平均經期 \(averageLength) 天")
                     .foregroundStyle(Theme.pink)
                 Text("排卵日推估 \(NoahDate.text(ovulation)) · 易孕期 \(NoahDate.text(fertileStart)) ~ \(NoahDate.text(fertileEnd))")
                     .foregroundStyle(Theme.pink)
@@ -5171,6 +5158,180 @@ struct PeriodView: View {
     }
 }
 
+
+// 姨媽來了浮動日曆:跟時光手帳一樣，今天這一週在第二排，標經期與預計經期
+struct PeriodCalendarView: View {
+    let records: [PeriodRecord]
+    let nextPredicted: Date?
+    let averageCycleDays: Int
+    let averageLength: Int
+
+    @State private var selectedDay: Date
+    @State private var weekOffset = 0
+
+    init(records: [PeriodRecord], nextPredicted: Date?, averageCycleDays: Int, averageLength: Int) {
+        self.records = records
+        self.nextPredicted = nextPredicted
+        self.averageCycleDays = averageCycleDays
+        self.averageLength = averageLength
+        _selectedDay = State(initialValue: Calendar.current.startOfDay(for: Date()))
+    }
+
+    private var gridDays: [Date] {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        let weekday = calendar.component(.weekday, from: today)
+        let offsetFromMonday = (weekday + 5) % 7
+        let thisMonday = calendar.date(
+            byAdding: .day, value: -offsetFromMonday + weekOffset * 7, to: today
+        ) ?? today
+        let firstDay = calendar.date(byAdding: .day, value: -7, to: thisMonday) ?? thisMonday
+        return (0..<35).compactMap {
+            calendar.date(byAdding: .day, value: $0, to: firstDay)
+        }
+    }
+
+    private func isPeriodDay(_ day: Date) -> Bool {
+        let calendar = Calendar.current
+        let target = calendar.startOfDay(for: day)
+        return records.contains { record in
+            let start = calendar.startOfDay(for: record.startDate)
+            let end = calendar.startOfDay(for: record.endDate ?? record.startDate)
+            return target >= start && target <= end
+        }
+    }
+
+    private func isPredictedDay(_ day: Date) -> Bool {
+        guard let next = nextPredicted, averageCycleDays > 0 else { return false }
+        let calendar = Calendar.current
+        let target = calendar.startOfDay(for: day)
+        if isPeriodDay(day) { return false }
+        for cycle in -1..<8 {
+            guard let start = calendar.date(
+                byAdding: .day, value: cycle * averageCycleDays, to: next
+            ), let end = calendar.date(
+                byAdding: .day, value: max(averageLength - 1, 0), to: start
+            ) else { continue }
+            if target >= start && target <= end { return true }
+        }
+        return false
+    }
+
+    var body: some View {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        let year = calendar.component(.year, from: selectedDay)
+        let month = calendar.component(.month, from: selectedDay)
+
+        VStack(spacing: 6) {
+            HStack {
+                Button { weekOffset -= 1 } label: {
+                    Image(systemName: "chevron.up").foregroundStyle(Theme.pink)
+                }
+                Spacer()
+                Text(NoahDate.monthTitle(year: year, month: month))
+                    .font(.subheadline.bold())
+                    .foregroundStyle(Theme.pink)
+                Spacer()
+                Button { weekOffset += 1 } label: {
+                    Image(systemName: "chevron.down").foregroundStyle(Theme.pink)
+                }
+            }
+
+            HStack(spacing: 0) {
+                ForEach(["一", "二", "三", "四", "五", "六", "日"], id: \.self) { weekday in
+                    Text(weekday)
+                        .font(.caption2.bold())
+                        .foregroundStyle(Theme.pink)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+
+            LazyVGrid(
+                columns: Array(repeating: GridItem(.flexible()), count: 7),
+                spacing: 3
+            ) {
+                ForEach(gridDays, id: \.self) { day in
+                    let inMonth = calendar.component(.month, from: day) == month
+                        && calendar.component(.year, from: day) == year
+                    let isToday = calendar.isDate(day, inSameDayAs: today)
+                    let isSelected = calendar.isDate(day, inSameDayAs: selectedDay)
+                    let period = isPeriodDay(day)
+                    let predicted = isPredictedDay(day)
+
+                    Button {
+                        selectedDay = day
+                    } label: {
+                        VStack(spacing: 2) {
+                            Text("\(calendar.component(.day, from: day))")
+                                .font(.subheadline)
+                                .foregroundStyle(period ? Theme.cream : Theme.pink)
+                            Circle()
+                                .fill(period || predicted ? (period ? Theme.cream : Theme.pink) : Color.clear)
+                                .frame(width: 5, height: 5)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 34)
+                        .background(period ? Theme.pink : (predicted ? Theme.pink.opacity(0.18) : Theme.cream))
+                        .clipShape(Circle())
+                        .overlay {
+                            if predicted {
+                                Circle().stroke(Theme.pink, lineWidth: 1.5)
+                            } else if isSelected && !period {
+                                Circle().stroke(Theme.pink, lineWidth: 2)
+                            }
+                        }
+                        .opacity(inMonth ? 1 : 0.35)
+                    }
+                }
+            }
+
+            HStack(spacing: 16) {
+                HStack(spacing: 5) {
+                    Circle().fill(Theme.pink).frame(width: 10, height: 10)
+                    Text("經期").font(.caption).foregroundStyle(Theme.pink)
+                }
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(Theme.pink.opacity(0.18))
+                        .overlay { Circle().stroke(Theme.pink, lineWidth: 1.5) }
+                        .frame(width: 10, height: 10)
+                    Text("預計經期").font(.caption).foregroundStyle(Theme.pink)
+                }
+                Spacer()
+                Text(selectedStatus)
+                    .font(.caption)
+                    .foregroundStyle(Theme.pink)
+            }
+            .padding(.top, 2)
+        }
+        .padding(12)
+        .background(Theme.cream)
+        .gesture(
+            DragGesture(minimumDistance: 24)
+                .onEnded { value in
+                    if value.translation.height < -24 {
+                        weekOffset += 1
+                    } else if value.translation.height > 24 {
+                        weekOffset -= 1
+                    }
+                }
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 20))
+        .overlay {
+            RoundedRectangle(cornerRadius: 20)
+                .stroke(Theme.pink, lineWidth: 1.5)
+        }
+        .shadow(color: Theme.pink.opacity(0.35), radius: 12, x: 0, y: 6)
+    }
+
+    private var selectedStatus: String {
+        let base = NoahDate.text(selectedDay)
+        if isPeriodDay(selectedDay) { return "\(base) 經期" }
+        if isPredictedDay(selectedDay) { return "\(base) 預計經期" }
+        return base
+    }
+}
 
 // MARK: - 姨媽來了與 Apple 健康經期雙向同步
 
