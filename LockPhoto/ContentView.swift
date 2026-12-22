@@ -5260,13 +5260,16 @@ struct PeriodCalendarView: View {
                         .background(period ? Theme.pink : (predicted ? Theme.pink.opacity(0.18) : Theme.cream))
                         .clipShape(Circle())
                         .overlay {
+                            if predicted && !period {
+                                // 預計經期:虛線圈(今天也是預計日時縮到粗圈內側)
+                                Circle().stroke(Theme.pink, style: StrokeStyle(lineWidth: 1.5, dash: [3, 2.5]))
+                                    .padding(isToday ? 5 : 0)
+                            }
                             if isToday {
                                 // 今天特殊標示:粗粉圈,經期時改米白粗圈以區分
                                 Circle().stroke(period ? Theme.cream : Theme.pink, lineWidth: 3)
                                     .padding(1)
-                            } else if predicted {
-                                Circle().stroke(Theme.pink, lineWidth: 1.5)
-                            } else if isSelected && !period {
+                            } else if isSelected && !period && !predicted {
                                 Circle().stroke(Theme.pink, lineWidth: 2)
                             }
                         }
@@ -5283,7 +5286,7 @@ struct PeriodCalendarView: View {
                 HStack(spacing: 5) {
                     Circle()
                         .fill(Theme.pink.opacity(0.18))
-                        .overlay { Circle().stroke(Theme.pink, lineWidth: 1.5) }
+                        .overlay { Circle().stroke(Theme.pink, style: StrokeStyle(lineWidth: 1.5, dash: [2.5, 2])) }
                         .frame(width: 10, height: 10)
                     Text("預計經期").font(.caption).foregroundStyle(Theme.pink)
                 }

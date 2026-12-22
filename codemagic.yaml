@@ -113,3 +113,58 @@ workflows:
           ls -lh build/ios/ipa/
     artifacts:
       - build/ios/ipa/*.ipa
+  lockphoto-testflight:
+    name: Noah Ark TestFlight
+    max_build_duration: 30
+    instance_type: mac_mini_m2
+    integrations:
+      app_store_connect: NoahArk
+    environment:
+      xcode: latest
+      groups:
+        - signing
+    scripts:
+      - name: Check App Store Connect app record
+        script: |
+          set -x
+          app-store-connect apps list --json --bundle-id-identifier tw.naicha.lockphoto || true
+          app-store-connect apps --help || true
+      - name: Generate assets
+        script: |
+          mkdir -p LockPhoto/Assets.xcassets/AppIcon.appiconset LockPhoto/Zodiac
+          base64 -D -i AppIcon-1024.png.b64 -o LockPhoto/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
+          base64 -D -i AppIcon-1024-dark.png.b64 -o LockPhoto/Assets.xcassets/AppIcon.appiconset/AppIcon-1024-dark.png
+          base64 -D -i AppIcon-1024-tinted.png.b64 -o LockPhoto/Assets.xcassets/AppIcon.appiconset/AppIcon-1024-tinted.png
+          for name in rat ox tiger rabbit dragon snake horse goat monkey rooster dog pig; do
+            base64 -D -i "zodiac-$name.jpg.b64" -o "LockPhoto/Zodiac/zodiac-$name.jpg"
+          done
+          base64 -D -i NoahHand-Regular.ttf.b64 -o LockPhoto/NoahHand-Regular.ttf
+          base64 -D -i NoahHand-Medium.ttf.b64 -o LockPhoto/NoahHand-Medium.ttf
+      - name: Generate project and set build number
+        script: |
+          brew install xcodegen
+          BUILD_NO=$(date +%Y%m%d%H%M)
+          sed -i '' "s/CURRENT_PROJECT_VERSION: \"1\"/CURRENT_PROJECT_VERSION: \"$BUILD_NO\"/" project.yml
+          grep CURRENT_PROJECT_VERSION project.yml
+          xcodegen generate
+      - name: Set up distribution signing
+        script: |
+          keychain initialize
+          app-store-connect fetch-signing-files tw.naicha.lockphoto --type IOS_APP_STORE --create
+          app-store-connect fetch-signing-files tw.naicha.lockphoto.widget --type IOS_APP_STORE --create
+          keychain add-certificates
+          xcode-project use-profiles --project LockPhoto.xcodeproj
+      - name: Build IPA for App Store
+        script: |
+          xcode-project use-profiles --project LockPhoto.xcodeproj
+          xcode-project build-ipa \
+            --project LockPhoto.xcodeproj \
+            --scheme LockPhoto \
+            --export-options-plist "$HOME/export_options.plist" --disable-xcpretty
+          ls -lh build/ios/ipa/
+    artifacts:
+      - build/ios/ipa/*.ipa
+    publishing:
+      app_store_connect:
+        auth: integration
+        submit_to_testflight: true
