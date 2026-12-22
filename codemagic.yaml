@@ -144,7 +144,8 @@ workflows:
         script: |
           brew install xcodegen
           BUILD_NO=$(date +%Y%m%d%H%M)
-          sed -i '' "s/CURRENT_PROJECT_VERSION: \"1\"/CURRENT_PROJECT_VERSION: \"$BUILD_NO\"/" project.yml
+          echo "BUILD_NO=$BUILD_NO" >> $CM_ENV
+          sed -i '' -E "s/CURRENT_PROJECT_VERSION: \"[0-9]+\"/CURRENT_PROJECT_VERSION: \"$BUILD_NO\"/g" project.yml
           grep CURRENT_PROJECT_VERSION project.yml
           xcodegen generate
       - name: Set up distribution signing
