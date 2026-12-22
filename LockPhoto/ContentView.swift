@@ -1735,6 +1735,7 @@ struct EventsCalendarView: View {
                 }
             }
 
+
             HStack(spacing: 0) {
                 ForEach(["一", "二", "三", "四", "五", "六", "日"], id: \.self) { weekday in
                     Text(weekday)
@@ -2998,8 +2999,9 @@ struct BookCoverView: View {
         }
         .frame(width: width, height: height)
         .clipShape(RoundedRectangle(cornerRadius: 8))
-        .shadow(color: Color.black.opacity(0.16), radius: 18, x: 0, y: 10)
-        .shadow(color: Theme.pink.opacity(0.18), radius: 8, x: 0, y: 4)
+        .shadow(color: Color.black.opacity(0.28), radius: 22, x: 6, y: 14)
+        .shadow(color: Color.black.opacity(0.14), radius: 8, x: 2, y: 4)
+        .shadow(color: Theme.pink.opacity(0.20), radius: 10, x: 0, y: 6)
     }
 }
 
@@ -5045,10 +5047,6 @@ struct PeriodView: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            predictionCard
-                .padding(.horizontal)
-                .padding(.top, 12)
-
             PeriodCalendarView(
                 records: sorted,
                 nextPredicted: nextPredicted,
@@ -5056,6 +5054,7 @@ struct PeriodView: View {
                 averageLength: averageLength
             )
             .padding(.horizontal)
+            .padding(.top, 12)
 
             if sorted.isEmpty {
                 Text("還沒有紀錄，點右上角 + 記錄這次開始日")
@@ -5126,36 +5125,6 @@ struct PeriodView: View {
         }
     }
 
-    private var predictionCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let next = nextPredicted {
-                let calendar = Calendar.current
-                let ovulation = calendar.date(byAdding: .day, value: -14, to: next) ?? next
-                let fertileStart = calendar.date(byAdding: .day, value: -5, to: ovulation) ?? ovulation
-                let fertileEnd = calendar.date(byAdding: .day, value: 1, to: ovulation) ?? ovulation
-                let daysLeft = calendar.dateComponents(
-                    [.day], from: calendar.startOfDay(for: Date()), to: next
-                ).day ?? 0
-
-                Text("下次預估 \(NoahDate.text(next))(\(daysLeft >= 0 ? "還有 \(daysLeft) 天" : "已過 \(abs(daysLeft)) 天"))")
-                    .font(.subheadline.bold())
-                    .foregroundStyle(Theme.pink)
-                Text("平均週期 \(String(format: "%.1f", averageCycle)) 天(共 \(cycleGaps.count) 個樣本)· 平均經期 \(averageLength) 天")
-                    .foregroundStyle(Theme.pink)
-                Text("排卵日推估 \(NoahDate.text(ovulation)) · 易孕期 \(NoahDate.text(fertileStart)) ~ \(NoahDate.text(fertileEnd))")
-                    .foregroundStyle(Theme.pink)
-                Text("推算僅供參考，不能當作避孕或醫療依據")
-                    .font(.caption2)
-                    .foregroundStyle(Theme.pink)
-            } else {
-                Text("記錄第一次開始日後，這裡會推算下次日期")
-                    .foregroundStyle(Theme.pink)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding()
-        .pinkBorderBox()
-    }
 }
 
 
@@ -5238,6 +5207,22 @@ struct PeriodCalendarView: View {
                 }
             }
 
+            HStack {
+                Spacer()
+                Button {
+                    weekOffset = 0
+                    selectedDay = today
+                } label: {
+                    Text("回到今天")
+                        .font(.caption.bold())
+                        .foregroundStyle(Theme.cream)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(Theme.pink)
+                        .clipShape(Capsule())
+                }
+            }
+
             HStack(spacing: 0) {
                 ForEach(["一", "二", "三", "四", "五", "六", "日"], id: \.self) { weekday in
                     Text(weekday)
@@ -5264,7 +5249,7 @@ struct PeriodCalendarView: View {
                     } label: {
                         VStack(spacing: 2) {
                             Text("\(calendar.component(.day, from: day))")
-                                .font(.subheadline)
+                                .font(isToday ? .subheadline.bold() : .subheadline)
                                 .foregroundStyle(period ? Theme.cream : Theme.pink)
                             Circle()
                                 .fill(period || predicted ? (period ? Theme.cream : Theme.pink) : Color.clear)
@@ -5275,7 +5260,11 @@ struct PeriodCalendarView: View {
                         .background(period ? Theme.pink : (predicted ? Theme.pink.opacity(0.18) : Theme.cream))
                         .clipShape(Circle())
                         .overlay {
-                            if predicted {
+                            if isToday {
+                                // 今天特殊標示:粗粉圈,經期時改米白粗圈以區分
+                                Circle().stroke(period ? Theme.cream : Theme.pink, lineWidth: 3)
+                                    .padding(1)
+                            } else if predicted {
                                 Circle().stroke(Theme.pink, lineWidth: 1.5)
                             } else if isSelected && !period {
                                 Circle().stroke(Theme.pink, lineWidth: 2)
@@ -5297,6 +5286,12 @@ struct PeriodCalendarView: View {
                         .overlay { Circle().stroke(Theme.pink, lineWidth: 1.5) }
                         .frame(width: 10, height: 10)
                     Text("預計經期").font(.caption).foregroundStyle(Theme.pink)
+                }
+                HStack(spacing: 5) {
+                    Circle()
+                        .stroke(Theme.pink, lineWidth: 3)
+                        .frame(width: 10, height: 10)
+                    Text("今天").font(.caption).foregroundStyle(Theme.pink)
                 }
                 Spacer()
                 Text(selectedStatus)
