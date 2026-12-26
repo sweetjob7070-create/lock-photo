@@ -1,0 +1,459 @@
+import SwiftUI
+
+// MARK: - 首頁客製化
+//
+// 設定只存在本機 UserDefaults (key: noah.home.config.v1)，JSON 編碼。
+// 原則：隱藏只是首頁不顯示，資料完全不動；「設定」固定顯示，
+// 不然使用者把設定藏起來就找不到地方改回來。
+// 敏感小卡 (經期/結餘) 預設不顯示，必須由使用者在 HomeEditView 主動打開。
+
+// MARK: 功能清單
+
+/// 首頁全部功能，宣告順序就是預設顯示順序：
+/// 習慣養成、姨媽來了、時光手帳、今日片段、天天記帳、購物清單、庫存盤點、載具條碼、整理相簿、設定
+enum HomeFeature: String, CaseIterable, Codable, Identifiable {
+    case habit
+    case period
+    case notes
+    case diary
+    case expense
+    case shopping
+    case inventory
+    case carrier
+    case album
+    case settings
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .habit: return "習慣養成"
+        case .period: return "姨媽來了"
+        case .notes: return "時光手帳"
+        case .diary: return "今日片段"
+        case .expense: return "天天記帳"
+        case .shopping: return "購物清單"
+        case .inventory: return "庫存盤點"
+        case .carrier: return "載具條碼"
+        case .album: return "整理相簿"
+        case .settings: return "設定"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .habit: return "checkmark.circle"
+        case .period: return "calendar.badge.clock"
+        case .notes: return "note.text"
+        case .diary: return "book.closed"
+        case .expense: return "dollarsign.circle"
+        case .shopping: return "cart"
+        case .inventory: return "shippingbox"
+        case .carrier: return "barcode.viewfinder"
+        case .album: return "photo.on.rectangle.angled"
+        case .settings: return "gearshape"
+        }
+    }
+
+    /// 第一次啟動挑選頁和編輯頁的一句話說明
+    var subtitle: String {
+        switch self {
+        case .habit: return "每天打卡，慢慢養成"
+        case .period: return "經期紀錄與預測"
+        case .notes: return "記事、提醒與行事曆"
+        case .diary: return "每天一頁，照片和文字"
+        case .expense: return "記帳，裡面有薪水計算"
+        case .shopping: return "要買的東西先記下來"
+        case .inventory: return "家裡有什麼，一看就知道"
+        case .carrier: return "發票載具條碼放鎖定畫面"
+        case .album: return "整理相簿，找重複和截圖"
+        case .settings: return "調整首頁和 App 設定"
+        }
+    }
+
+    /// 可以上鎖的功能：今日片段本身可鎖；天天記帳裡面的薪水計算可鎖
+    var isLockable: Bool {
+        self == .diary || self == .expense
+    }
+
+    /// 挑選/編輯頁顯示的「可上鎖」標籤文字，不可鎖時為 nil
+    var lockBadgeText: String? {
+        isLockable ? "可上鎖" : nil
+    }
+
+    /// 設定固定顯示，不可以隱藏 (藏了就找不到地方改回來)
+    var canHide: Bool {
+        self != .settings
+    }
+
+    static var defaultOrder: [HomeFeature] { allCases }
+}
+
+// MARK: 設定 model
+
+struct HomeConfig: Codable, Equatable {
+    /// 全部功能的排列順序 (含隱藏的)，陣列順序就是首頁順序
+    var orderedFeatures: [HomeFeature] = HomeFeature.defaultOrder
+    /// 目前隱藏的功能 (只是不顯示，資料不刪)
+    var hiddenFeatures: Set<HomeFeature> = []
+    /// 第一次啟動挑選頁是否已完成
+    var hasCompletedFirstLaunch: Bool = false
+    /// 敏感小卡：經期資訊放首頁。預設關閉，需使用者主動 opt-in
+    var showPeriodCardOnHome: Bool = false
+    /// 敏感小卡：記帳結餘放首頁。預設關閉，需使用者主動 opt-in
+    var showBalanceCardOnHome: Bool = false
+
+    /// 首頁實際要顯示的功能 (已排序、已濾掉隱藏)
+    var visibleFeatures: [HomeFeature] {
+        orderedFeatures.filter { !hiddenFeatures.contains($0) }
+    }
+
+    func isVisible(_ feature: HomeFeature) -> Bool {
+        !hiddenFeatures.contains(feature)
+    }
+
+    /// 讀回舊設定或未來新增功能時自我修復：
+    /// 去重複、補上缺少的功能 (排在最後)、設定永遠不隱藏。
+    mutating func normalize() {
+        var seen = Set<HomeFeature>()
+        orderedFeatures = orderedFeatures.filter { seen.insert($0).inserted }
+        for feature in HomeFeature.defaultOrder where !seen.contains(feature) {
+            orderedFeatures.append(feature)
+        }
+        hiddenFeatures = hiddenFeatures.filter { $0.canHide }
+    }
+}
+
+// MARK: HomeConfigStore
+
+final class HomeConfigStore: ObservableObject {
+    /// 首頁、第一次啟動挑選頁、編輯頁共用同一份
+    static let shared = HomeConfigStore()
+    static let storageKey = "noah.home.config.v1"
+
+    @Published private(set) var config: HomeConfig {
+        didSet { save() }
+    }
+
+    init() {
+        if let data = UserDefaults.standard.data(forKey: Self.storageKey),
+           let decoded = try? JSONDecoder().decode(HomeConfig.self, from: data) {
+            var loaded = decoded
+            loaded.normalize()
+            config = loaded
+        } else {
+            config = HomeConfig()
+        }
+    }
+
+    private func save() {
+        if let data = try? JSONEncoder().encode(config) {
+            UserDefaults.standard.set(data, forKey: Self.storageKey)
+        }
+    }
+
+    // MARK: 讀取
+
+    var orderedFeatures: [HomeFeature] { config.orderedFeatures }
+    var visibleFeatures: [HomeFeature] { config.visibleFeatures }
+    var hasCompletedFirstLaunch: Bool { config.hasCompletedFirstLaunch }
+
+    /// 第一次打開 App、還沒挑選過功能時為 true，首頁應先呈現 FirstLaunchPickerView
+    var needsFirstLaunchPicker: Bool { !config.hasCompletedFirstLaunch }
+
+    var showPeriodCardOnHome: Bool { config.showPeriodCardOnHome }
+    var showBalanceCardOnHome: Bool { config.showBalanceCardOnHome }
+
+    func isVisible(_ feature: HomeFeature) -> Bool {
+        config.isVisible(feature)
+    }
+
+    // MARK: 修改
+
+    /// 顯示/隱藏某功能。隱藏只影響首頁顯示，不刪任何資料；設定不可隱藏。
+    func setVisible(_ feature: HomeFeature, _ visible: Bool) {
+        guard feature.canHide else { return }
+        if visible {
+            config.hiddenFeatures.remove(feature)
+        } else {
+            config.hiddenFeatures.insert(feature)
+        }
+    }
+
+    /// List onMove 直接接這個
+    func move(fromOffsets source: IndexSet, toOffset destination: Int) {
+        config.orderedFeatures.move(fromOffsets: source, toOffset: destination)
+    }
+
+    /// 第一次啟動挑選完成：沒選的先隱藏 (資料不刪)，選好的依預設順序排前面。
+    func completeFirstLaunch(selected: Set<HomeFeature>) {
+        var chosen = selected
+        chosen.insert(.settings) // 設定固定保留
+        let visible = HomeFeature.defaultOrder.filter { chosen.contains($0) }
+        let hidden = HomeFeature.defaultOrder.filter { !chosen.contains($0) }
+        config.orderedFeatures = visible + hidden
+        config.hiddenFeatures = Set(hidden)
+        config.hasCompletedFirstLaunch = true
+    }
+
+    /// 回到預設順序與全部顯示 (敏感小卡開關和第一次啟動旗標不動)
+    func resetOrderAndVisibility() {
+        config.orderedFeatures = HomeFeature.defaultOrder
+        config.hiddenFeatures = []
+    }
+
+    func setShowPeriodCardOnHome(_ show: Bool) {
+        config.showPeriodCardOnHome = show
+    }
+
+    func setShowBalanceCardOnHome(_ show: Bool) {
+        config.showBalanceCardOnHome = show
+    }
+}
+
+// MARK: - 共用小元件
+
+/// 「可上鎖」標籤
+struct HomeLockBadgeView: View {
+    var body: some View {
+        Text("可上鎖")
+            .font(.caption2.bold())
+            .foregroundStyle(Theme.cream)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Theme.pink)
+            .clipShape(Capsule())
+    }
+}
+
+/// 功能列的圖示+名稱+說明 (+可上鎖標籤)，挑選頁和編輯頁共用
+struct HomeFeatureLabelView: View {
+    let feature: HomeFeature
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: feature.systemImage)
+                .font(.title3)
+                .foregroundStyle(Theme.pink)
+                .frame(width: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(feature.title)
+                        .font(.body.bold())
+                        .foregroundStyle(Theme.pink)
+                    if feature.isLockable {
+                        HomeLockBadgeView()
+                    }
+                }
+                Text(feature.subtitle)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.pink.opacity(0.75))
+            }
+        }
+    }
+}
+
+// MARK: - 第一次啟動挑選頁
+
+/// 第一次打開 App 時選要用哪些功能 (多選)。
+/// 完成後存進 HomeConfigStore 並呼叫 onFinish，由首頁決定怎麼收掉這一頁
+/// (例如 fullScreenCover 的 isPresented 綁 needsFirstLaunchPicker)。
+struct FirstLaunchPickerView: View {
+    @ObservedObject private var store: HomeConfigStore
+    private let onFinish: (() -> Void)?
+
+    @State private var selected: Set<HomeFeature>
+
+    init(store: HomeConfigStore = .shared, onFinish: (() -> Void)? = nil) {
+        _store = ObservedObject(wrappedValue: store)
+        self.onFinish = onFinish
+        // 預設全部選好，使用者把不想要的取消就好，不會一開始就少東西
+        _selected = State(initialValue: Set(HomeFeature.allCases))
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("先選你想用的功能")
+                            .font(.title2.bold())
+                            .foregroundStyle(Theme.pink)
+                        Text("選好的會出現在首頁。沒選的只是先收起來，之後隨時可以在「設定」裡打開，資料不會被刪掉。標「可上鎖」的功能可以另外設密碼保護。")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.pink.opacity(0.85))
+                    }
+
+                    VStack(spacing: 12) {
+                        ForEach(HomeFeature.allCases) { feature in
+                            pickerRow(feature)
+                        }
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 16)
+            }
+
+            Button {
+                store.completeFirstLaunch(selected: selected)
+                onFinish?()
+            } label: {
+                PinkButtonLabel(title: "就這樣開始", systemImage: "checkmark")
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
+            .padding(.bottom, 16)
+        }
+        .background(Theme.cream.ignoresSafeArea())
+        .preferredColorScheme(.light)
+        .tint(Theme.pink)
+    }
+
+    private func pickerRow(_ feature: HomeFeature) -> some View {
+        let isSelected = selected.contains(feature)
+        return Button {
+            guard feature.canHide else { return } // 設定固定保留
+            if isSelected {
+                selected.remove(feature)
+            } else {
+                selected.insert(feature)
+            }
+        } label: {
+            HStack(spacing: 12) {
+                HomeFeatureLabelView(feature: feature)
+                Spacer()
+                if feature.canHide {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.title2)
+                        .foregroundStyle(Theme.pink.opacity(isSelected ? 1 : 0.4))
+                } else {
+                    Text("固定顯示")
+                        .font(.caption)
+                        .foregroundStyle(Theme.pink.opacity(0.75))
+                }
+            }
+            .padding(14)
+            .pinkBorderBox()
+            .opacity(isSelected || !feature.canHide ? 1 : 0.55)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(feature.title)\(feature.isLockable ? "，可上鎖" : "")")
+        .accessibilityValue(feature.canHide ? (isSelected ? "已選" : "未選") : "固定顯示")
+    }
+}
+
+// MARK: - 首頁編輯頁
+
+/// 拖曳排序 + 開關顯示/隱藏 + 敏感小卡 opt-in。
+/// 放在「設定」裡面連進來即可。
+struct HomeEditView: View {
+    @ObservedObject private var store: HomeConfigStore
+
+    init(store: HomeConfigStore = .shared) {
+        _store = ObservedObject(wrappedValue: store)
+    }
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(store.orderedFeatures) { feature in
+                    HStack(spacing: 12) {
+                        HomeFeatureLabelView(feature: feature)
+                        Spacer()
+                        if feature.canHide {
+                            Toggle("", isOn: visibilityBinding(for: feature))
+                                .labelsHidden()
+                                .tint(Theme.pink)
+                        } else {
+                            Text("固定顯示")
+                                .font(.caption)
+                                .foregroundStyle(Theme.pink.opacity(0.75))
+                        }
+                    }
+                    .listRowBackground(Theme.cream)
+                }
+                .onMove { source, destination in
+                    store.move(fromOffsets: source, toOffset: destination)
+                }
+            } header: {
+                Text("首頁顯示順序")
+                    .foregroundStyle(Theme.pink)
+            } footer: {
+                Text("按住一列拖曳可以調整順序。關掉開關只是把功能從首頁收起來，裡面的資料完全不會被刪掉，之後打開就回來了。")
+                    .foregroundStyle(Theme.pink.opacity(0.75))
+            }
+
+            Section {
+                Toggle(isOn: periodCardBinding) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("在首頁顯示經期小卡")
+                            .foregroundStyle(Theme.pink)
+                        Text("例如下次經期預計日期")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.pink.opacity(0.75))
+                    }
+                }
+                .tint(Theme.pink)
+                .listRowBackground(Theme.cream)
+
+                Toggle(isOn: balanceCardBinding) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("在首頁顯示結餘小卡")
+                            .foregroundStyle(Theme.pink)
+                        Text("例如本月收支結餘")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.pink.opacity(0.75))
+                    }
+                }
+                .tint(Theme.pink)
+                .listRowBackground(Theme.cream)
+            } header: {
+                Text("首頁小卡")
+                    .foregroundStyle(Theme.pink)
+            } footer: {
+                Text("經期和結餘是比較私人的資訊，預設不會出現在首頁。要顯示的話在這裡打開就好，隨時可以關掉。")
+                    .foregroundStyle(Theme.pink.opacity(0.75))
+            }
+
+            Section {
+                Button {
+                    store.resetOrderAndVisibility()
+                } label: {
+                    Label("回到預設順序與顯示", systemImage: "arrow.counterclockwise")
+                        .foregroundStyle(Theme.pink)
+                }
+                .listRowBackground(Theme.cream)
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .creamPage(title: "首頁客製化")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                EditButton()
+                    .foregroundStyle(Theme.pink)
+            }
+        }
+    }
+
+    private func visibilityBinding(for feature: HomeFeature) -> Binding<Bool> {
+        Binding(
+            get: { store.isVisible(feature) },
+            set: { store.setVisible(feature, $0) }
+        )
+    }
+
+    private var periodCardBinding: Binding<Bool> {
+        Binding(
+            get: { store.showPeriodCardOnHome },
+            set: { store.setShowPeriodCardOnHome($0) }
+        )
+    }
+
+    private var balanceCardBinding: Binding<Bool> {
+        Binding(
+            get: { store.showBalanceCardOnHome },
+            set: { store.setShowBalanceCardOnHome($0) }
+        )
+    }
+}
