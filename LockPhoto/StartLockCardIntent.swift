@@ -15,6 +15,7 @@ struct StartLockCardIntent: LiveActivityIntent {
     @MainActor
     func perform() async throws -> some IntentResult {
         try await LockCardService.startLockScreenOnlyCard()
+        CarrierNotificationScheduler.recordCardStarted()
         return .result()
     }
 }

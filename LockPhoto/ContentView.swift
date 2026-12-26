@@ -11,12 +11,25 @@ import SwiftUI
 import UniformTypeIdentifiers
 import WidgetKit
 
-// 配色規則：
-// 米白底 (#FDF8F4) 上面的字一律 #E36D85
-// 粉色按鈕 (#E36D85) 上面的字一律 #FDF8F4
+// 貓咪奶茶配色：淺色奶茶底+深暖棕字+粉色點綴，深色夜晚方舟(大多黑)。
+// cream/pink 為相容舊名：cream=底色，pink=主要強調/文字色，隨系統淺深自動切換。
 enum Theme {
-    static let cream = Color(red: 253 / 255, green: 248 / 255, blue: 244 / 255) // #FDF8F4
-    static let pink = Color(red: 227 / 255, green: 109 / 255, blue: 133 / 255) // #E36D85
+    static func dynamic(light: UInt32, dark: UInt32) -> Color {
+        Color(UIColor { trait in
+            let v = trait.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red: CGFloat((v >> 16) & 0xFF) / 255,
+                           green: CGFloat((v >> 8) & 0xFF) / 255,
+                           blue: CGFloat(v & 0xFF) / 255, alpha: 1)
+        })
+    }
+    static let cream = dynamic(light: 0xFBF4EA, dark: 0x100D0B)   // 底色
+    static let pink = dynamic(light: 0xA9445E, dark: 0xE88AA0)    // 主要文字/按鈕(深粉淺色可讀)
+    static let accent = dynamic(light: 0xD96C82, dark: 0xE88AA0)  // 粉色點綴
+    static let card = dynamic(light: 0xFFFDF8, dark: 0x211B17)
+    static let soft = dynamic(light: 0xF3E2D3, dark: 0x2C2320)
+    static let text = dynamic(light: 0x4A382E, dark: 0xF6EBDD)
+    static let muted = dynamic(light: 0x9A7F6D, dark: 0xB9A08F)
+    static let onPink = dynamic(light: 0xFFFDF8, dark: 0x211B17)
 
     static func hex(_ value: UInt32) -> Color {
         Color(
@@ -68,7 +81,7 @@ struct PinkButtonLabel: View {
             .lineLimit(1)
             .minimumScaleFactor(0.7)
             .font(.headline.bold())
-            .foregroundStyle(Theme.cream)
+            .foregroundStyle(Theme.onPink)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 16)
             .background(Theme.pink)
@@ -90,7 +103,6 @@ struct PageTitle: View {
 extension View {
     func creamPage(title: String) -> some View {
         self
-            .preferredColorScheme(.light)
             .background(Theme.cream.ignoresSafeArea())
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
@@ -133,81 +145,84 @@ extension View {
 // MARK: - 目錄首頁
 
 struct ContentView: View {
+    @ObservedObject private var homeConfig = HomeConfigStore.shared
+    @State private var showFirstLaunch = false
+
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                Spacer()
+            ScrollView {
                 VStack(spacing: 24) {
-                    NavigationLink {
-                        PeriodView()
-                    } label: {
-                        PinkButtonLabel(title: "姨媽來了", systemImage: "calendar.badge.clock")
+                    if homeConfig.isVisible(.habit) {
+                        NavigationLink { HabitView() } label: { HomeHabitCardView() }
+                            .buttonStyle(.plain)
                     }
-
-                    NavigationLink {
-                        NotesView()
-                    } label: {
-                        PinkButtonLabel(title: "時光手帳", systemImage: "note.text")
+                    ForEach(homeConfig.visibleFeatures) { feature in
+                        NavigationLink {
+                            destination(for: feature)
+                        } label: {
+                            PinkButtonLabel(title: feature.title, systemImage: feature.systemImage)
+                        }
                     }
-
-                    NavigationLink {
-                        DiaryView()
-                    } label: {
-                        PinkButtonLabel(title: "今日片段", systemImage: "book.closed")
+                    HStack(spacing: 16) {
+                        NavigationLink { FeedbackView() } label: {
+                            PinkButtonLabel(title: "意見箱", systemImage: "envelope.open")
+                        }
+                        NavigationLink { PlansView() } label: {
+                            PinkButtonLabel(title: "訂閱與支持", systemImage: "heart")
+                        }
                     }
-
-                    NavigationLink {
-                        ExpenseView()
-                    } label: {
-                        PinkButtonLabel(title: "天天記帳", systemImage: "dollarsign.circle")
+                    HStack {
+                        NavigationLink { HomeEditView() } label: {
+                            Label("編輯首頁", systemImage: "slider.horizontal.3")
+                                .font(.subheadline.bold()).foregroundStyle(Theme.pink)
+                        }
+                        Spacer()
+                        NavigationLink { BackupView() } label: {
+                            Image(systemName: "externaldrive")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(Theme.onPink)
+                                .frame(width: 44, height: 44)
+                                .background(Theme.pink)
+                                .clipShape(Circle())
+                        }
                     }
-
-                    NavigationLink {
-                        ShoppingListView()
-                    } label: {
-                        PinkButtonLabel(title: "購物清單", systemImage: "cart")
-                    }
-
-                    NavigationLink {
-                        InventoryView()
-                    } label: {
-                        PinkButtonLabel(title: "庫存盤點", systemImage: "shippingbox")
-                    }
-
-                    NavigationLink {
-                        CarrierView()
-                    } label: {
-                        PinkButtonLabel(title: "載具條碼", systemImage: "barcode.viewfinder")
-                    }
-
                 }
                 .padding(.horizontal)
-                Spacer()
-                // 備份小鈕獨立一列，和載具條碼按鈕分開，不重疊、不突兀
-                HStack {
-                    Spacer()
-                    NavigationLink {
-                        BackupView()
-                    } label: {
-                        Image(systemName: "externaldrive")
-                            .font(.subheadline.bold())
-                            .foregroundStyle(Theme.cream)
-                            .frame(width: 44, height: 44)
-                            .background(Theme.pink)
-                            .clipShape(Circle())
-                            .shadow(color: Theme.pink.opacity(0.45), radius: 8, x: 0, y: 4)
-                    }
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, 8)
-                .padding(.bottom, 16)
+                .padding(.vertical, 24)
             }
             .background(Theme.cream.ignoresSafeArea())
-            .preferredColorScheme(.light)
             .toolbar(.hidden, for: .navigationBar)
         }
         .tint(Theme.pink)
         .keyboardDismissToolbar()
+        .onAppear {
+            // 既有使用者升級不打擾：已有資料就標記挑選完成
+            let hasData = ["noah.diary.v1", "noah.expenses.v1", "noah.notes.v1"]
+                .contains { UserDefaults.standard.data(forKey: $0) != nil }
+            if hasData && homeConfig.needsFirstLaunchPicker {
+                homeConfig.completeFirstLaunch(selected: Set(HomeFeature.allCases))
+            }
+            showFirstLaunch = homeConfig.needsFirstLaunchPicker
+        }
+        .fullScreenCover(isPresented: $showFirstLaunch) {
+            FirstLaunchPickerView { showFirstLaunch = false }
+        }
+    }
+
+    @ViewBuilder
+    private func destination(for feature: HomeFeature) -> some View {
+        switch feature {
+        case .habit: HabitView()
+        case .period: PeriodView()
+        case .notes: NotesView()
+        case .diary: DiaryView().lockPrompt(for: .diary)
+        case .expense: ExpenseView()
+        case .shopping: ShoppingListView()
+        case .inventory: InventoryView()
+        case .carrier: CarrierView()
+        case .album: AlbumOrganizerView()
+        case .settings: SettingsView()
+        }
     }
 }
 
@@ -278,7 +293,7 @@ struct BackupView: View {
     @State private var showImportCode = false
     @State private var pendingImportURL: URL?
 
-    private let dataKeys = ["noah.notes.v1", "noah.vault.v1", "noah.diary.v1", "noah.expenses.v1", "noah.shopping.v1", "noah.inventory.v1", "noah.period.v1", "noah.milestones.v1"]
+    private let dataKeys = ["noah.notes.v1", "noah.vault.v1", "noah.diary.v1", "noah.expenses.v1", "noah.shopping.v1", "noah.inventory.v1", "noah.period.v1", "noah.milestones.v1", "noah.habits.v1", "noah.home.config.v1", "noah.income.entries.v1", "noah.income.identities.v1", "noah.feedback.drafts.v1", "noah.carrier.refresh.v1"]
     private let stringKeys = ["noah.diary.pin.hash", "noah.diary.pin.salt", "noah.vault.pin.hash", "noah.vault.pin.salt"]
 
     var body: some View {
@@ -312,12 +327,14 @@ struct BackupView: View {
             codeSheet(title: "設定備份碼", confirm: true) {
                 showExportCode = false
                 exportBackup(code: backupCode)
+                backupCode = ""; confirmCode = ""
             }
         }
         .sheet(isPresented: $showImportCode) {
             codeSheet(title: "輸入備份碼", confirm: false) {
                 showImportCode = false
                 if let pendingImportURL { importBackup(from: pendingImportURL, code: backupCode) }
+                backupCode = ""; confirmCode = ""
             }
         }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [.json]) { result in
@@ -352,8 +369,8 @@ struct BackupView: View {
                     .foregroundStyle(Theme.pink)
             }
             Button {
-                if backupCode.isEmpty {
-                    status = "先設定備份碼"
+                if backupCode.count < 8 {
+                    status = "備份碼至少 8 個字"
                 } else if confirm && backupCode != confirmCode {
                     status = "兩次備份碼不一樣"
                 } else {
@@ -377,11 +394,12 @@ struct BackupView: View {
     private func authenticate(_ action: @escaping () -> Void) {
         let context = LAContext()
         var error: NSError?
-        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) else {
-            action(); return
+        // 失敗即拒絕：生物辨識不可用時改用裝置密碼，絕不直接放行
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+            status = "無法驗證身分，備份已取消"; return
         }
         DiaryLockState.shared.isAuthenticating = true
-        context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: "確認是你本人再備份") { success, _ in
+        context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "確認是你本人再備份") { success, _ in
             DispatchQueue.main.async {
                 DiaryLockState.shared.isAuthenticating = false
                 if success { action() } else { status = "Face ID 沒通過" }
@@ -433,21 +451,27 @@ struct BackupView: View {
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         do {
             let data = try Data(contentsOf: url)
-            let plain: Data
-            if let decrypted = try? BackupCrypto.decrypt(data, code: code) {
-                plain = decrypted
-            } else {
-                // 舊版未加密備份也還能匯入
-                plain = data
-            }
+            guard data.count <= 512 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
+            // 只接受加密備份，不再接受明文備份
+            let plain = try BackupCrypto.decrypt(data, code: code)
             let backup = try JSONDecoder().decode(BackupFile.self, from: plain)
-            for (key, value) in backup.defaults { UserDefaults.standard.set(value, forKey: key) }
-            for (key, value) in backup.strings { UserDefaults.standard.set(value, forKey: key) }
+            // 白名單：只匯入已知資料 key，PIN hash/salt 不可被備份覆寫
+            for (key, value) in backup.defaults where dataKeys.contains(key) {
+                UserDefaults.standard.set(value, forKey: key)
+            }
+            for (key, value) in backup.strings where stringKeys.contains(key) && !key.contains(".pin.") {
+                UserDefaults.standard.set(value, forKey: key)
+            }
             if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
                 let folder = docs.appendingPathComponent("DiaryImages", isDirectory: true)
                 try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let allowedExt: Set<String> = ["jpg", "jpeg", "png", "heic", "mov", "mp4", "gif"]
                 for (name, fileData) in backup.files {
-                    try? fileData.write(to: folder.appendingPathComponent(name), options: .atomic)
+                    let safe = (name as NSString).lastPathComponent
+                    guard allowedExt.contains((safe as NSString).pathExtension.lowercased()),
+                          fileData.count <= 200 * 1024 * 1024 else { continue }
+                    try? fileData.write(to: folder.appendingPathComponent(safe),
+                                        options: [.atomic, .completeFileProtection])
                 }
             }
             if let carrier = backup.carrierImage, let image = UIImage(data: carrier) {
@@ -669,7 +693,8 @@ final class NotesStore: ObservableObject {
 
     init(key: String = "noah.notes.v1", presets: [NoteItem]? = nil) {
         self.key = key
-        if let data = UserDefaults.standard.data(forKey: key),
+        if let raw = UserDefaults.standard.data(forKey: key),
+           let data = (try? SecureStore.decrypt(raw)) ?? raw,
            let decoded = try? JSONDecoder().decode([NoteItem].self, from: data) {
             isLoading = true
             notes = decoded
@@ -693,7 +718,12 @@ final class NotesStore: ObservableObject {
     private func save() {
         guard !isLoading else { return }
         if let data = try? JSONEncoder().encode(notes) {
-            UserDefaults.standard.set(data, forKey: key)
+            // 保險箱加密儲存，一般記事維持原格式
+            if key == "noah.vault.v1", let sealed = try? SecureStore.encrypt(data) {
+                UserDefaults.standard.set(sealed, forKey: key)
+            } else {
+                UserDefaults.standard.set(data, forKey: key)
+            }
         }
     }
 }
@@ -1349,7 +1379,25 @@ struct LinkPreviewData: Equatable {
 enum LinkPreviewService {
     private static var cache: [String: LinkPreviewData] = [:]
 
+    // 只允許 https、擋內網/本機位址，避免被拿來探測區網
+    static func isAllowed(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
+        if host == "localhost" || host.hasSuffix(".local") || host.hasSuffix(".internal") { return false }
+        let parts = host.split(separator: ".").compactMap { Int($0) }
+        if parts.count == 4 {
+            if parts[0] == 10 || parts[0] == 127 || parts[0] == 0 { return false }
+            if parts[0] == 192 && parts[1] == 168 { return false }
+            if parts[0] == 172 && (16...31).contains(parts[1]) { return false }
+            if parts[0] == 169 && parts[1] == 254 { return false }
+        }
+        if host.contains(":") { return false } // IPv6 literal 先擋
+        return true
+    }
+
     static func fetch(_ url: URL) async -> LinkPreviewData {
+        guard isAllowed(url) else {
+            return LinkPreviewData(title: url.host ?? url.absoluteString, imageURL: nil)
+        }
         if let cached = cache[url.absoluteString] {
             return cached
         }
@@ -1371,6 +1419,7 @@ enum LinkPreviewService {
         )
         request.timeoutInterval = 10
         if let (data, _) = try? await URLSession.shared.data(for: request),
+           data.count <= 2 * 1024 * 1024,
            let html = String(data: data, encoding: .utf8) {
             if let title = metaContent(html, property: "og:title")
                 ?? metaContent(html, property: "twitter:title")
@@ -1923,7 +1972,6 @@ struct BilingualDateTimeSheet: View {
             .padding()
         }
         .background(Theme.cream.ignoresSafeArea())
-        .preferredColorScheme(.light)
         .presentationDetents([.large])
     }
 
@@ -2330,22 +2378,70 @@ struct PINStore {
     let hashKey: String
     let saltKey: String
 
-    var hasPIN: Bool {
-        UserDefaults.standard.string(forKey: hashKey) != nil
+    var hasPIN: Bool { UserDefaults.standard.string(forKey: hashKey) != nil }
+    private var failKey: String { hashKey + ".fails" }
+    private var lockUntilKey: String { hashKey + ".lockUntil" }
+
+    // 還要等幾秒才能再試，0 表示可以試
+    var lockoutRemaining: Int {
+        let until = UserDefaults.standard.double(forKey: lockUntilKey)
+        return max(0, Int(until - Date().timeIntervalSince1970))
     }
 
     func set(_ pin: String) {
-        let salt = UUID().uuidString
-        UserDefaults.standard.set(salt, forKey: saltKey)
-        UserDefaults.standard.set(Self.digest(pin + salt), forKey: hashKey)
+        var salt = Data(count: 16)
+        salt.withUnsafeMutableBytes { _ = SecRandomCopyBytes(kSecRandomDefault, 16, $0.baseAddress!) }
+        UserDefaults.standard.set(salt.base64EncodedString(), forKey: saltKey)
+        UserDefaults.standard.set(Self.derive(pin, salt: salt).base64EncodedString(), forKey: hashKey)
+        UserDefaults.standard.removeObject(forKey: failKey)
+        UserDefaults.standard.removeObject(forKey: lockUntilKey)
     }
 
     func verify(_ pin: String) -> Bool {
-        guard let salt = UserDefaults.standard.string(forKey: saltKey),
-              let stored = UserDefaults.standard.string(forKey: hashKey) else {
-            return false
+        guard lockoutRemaining == 0,
+              let saltString = UserDefaults.standard.string(forKey: saltKey),
+              let stored = UserDefaults.standard.string(forKey: hashKey) else { return false }
+        var ok = false
+        if let salt = Data(base64Encoded: saltString), salt.count == 16,
+           let storedData = Data(base64Encoded: stored) {
+            ok = Self.constantTimeEqual(Self.derive(pin, salt: salt), storedData)
+        } else {
+            // 舊版 SHA256 格式：驗證通過就升級成慢速衍生
+            ok = Self.digest(pin + saltString) == stored
+            if ok { set(pin); return true }
         }
-        return Self.digest(pin + salt) == stored
+        if ok {
+            UserDefaults.standard.removeObject(forKey: failKey)
+        } else if pin.count >= 4 {
+            let fails = UserDefaults.standard.integer(forKey: failKey) + 1
+            UserDefaults.standard.set(fails, forKey: failKey)
+            if fails >= 5 {
+                let delay = min(3600.0, 30.0 * pow(2.0, Double(fails - 5)))
+                UserDefaults.standard.set(Date().timeIntervalSince1970 + delay, forKey: lockUntilKey)
+            }
+        }
+        return ok
+    }
+
+    static func derive(_ pin: String, salt: Data) -> Data {
+        var derived = Data(count: 32)
+        let password = Array(pin.utf8)
+        _ = derived.withUnsafeMutableBytes { d in
+            salt.withUnsafeBytes { sb in
+                CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2), password, password.count,
+                    sb.bindMemory(to: UInt8.self).baseAddress, salt.count,
+                    CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256), 120_000,
+                    d.bindMemory(to: UInt8.self).baseAddress, 32)
+            }
+        }
+        return derived
+    }
+
+    static func constantTimeEqual(_ a: Data, _ b: Data) -> Bool {
+        guard a.count == b.count else { return false }
+        var diff: UInt8 = 0
+        for i in a.indices { diff |= a[i] ^ b[i] }
+        return diff == 0
     }
 
     private static func digest(_ text: String) -> String {
@@ -2399,8 +2495,12 @@ struct DiaryLockView: View {
                     .focused($pinFocused)
                     .onChange(of: pin) { _, newValue in
                         // 輸入正確密碼就自動解鎖，不用按按鈕
-                        if !isSetup && pinStore.verify(newValue) {
-                            onUnlock()
+                        if !isSetup {
+                            if pinStore.lockoutRemaining > 0 {
+                                message = "試太多次了，等 \(pinStore.lockoutRemaining) 秒再試"
+                            } else if pinStore.verify(newValue) {
+                                onUnlock()
+                            }
                         }
                     }
 
@@ -2509,6 +2609,7 @@ struct ChangePINView: View {
     var pinStore: PINStore = DiaryPIN
     var name: String = "今日片段"
     @Environment(\.dismiss) private var dismiss
+    @State private var oldPIN = ""
     @State private var pin = ""
     @State private var confirmPIN = ""
     @State private var message = ""
@@ -2517,6 +2618,14 @@ struct ChangePINView: View {
         VStack(spacing: 20) {
             PageTitle(title: "更換\(name)密碼")
                 .font(.headline)
+
+            SecureField("先輸入舊密碼", text: $oldPIN)
+                .keyboardType(.numberPad)
+                .font(.headline)
+                .foregroundStyle(Theme.pink)
+                .multilineTextAlignment(.center)
+                .padding()
+                .pinkBorderBox()
 
             SecureField("新密碼，至少 4 個數字", text: $pin)
                 .keyboardType(.numberPad)
@@ -2541,6 +2650,10 @@ struct ChangePINView: View {
             }
 
             Button {
+                guard pinStore.verify(oldPIN) else {
+                    message = "舊密碼不對"
+                    return
+                }
                 guard pin.count >= 4 else {
                     message = "密碼至少要 4 個數字"
                     return
@@ -2602,7 +2715,8 @@ final class DiaryStore: ObservableObject {
     private var isLoading = false
 
     init() {
-        if let data = UserDefaults.standard.data(forKey: key),
+        if let raw = UserDefaults.standard.data(forKey: key),
+           let data = (try? SecureStore.decrypt(raw)) ?? raw,
            let decoded = try? JSONDecoder().decode([DiaryEntry].self, from: data) {
             isLoading = true
             entries = Self.mergedByDay(decoded)
@@ -2667,7 +2781,12 @@ final class DiaryStore: ObservableObject {
     private func save() {
         guard !isLoading else { return }
         if let data = try? JSONEncoder().encode(entries) {
-            UserDefaults.standard.set(data, forKey: key)
+            // 日記加密儲存(AES-GCM，Keychain 金鑰)
+            if let sealed = try? SecureStore.encrypt(data) {
+                UserDefaults.standard.set(sealed, forKey: key)
+            } else {
+                UserDefaults.standard.set(data, forKey: key)
+            }
         }
     }
 }
@@ -4161,7 +4280,8 @@ struct DiaryPhotoPicker: UIViewControllerRepresentable {
                 onPick([])
                 return
             }
-            PHPhotoLibrary.requestAuthorization(for: .readWrite) { _ in
+            // 不主動要求完整相簿權限；PHPicker 選到的才處理
+            DispatchQueue.global(qos: .userInitiated).async {
                 var picked: [(imageFile: String, videoFile: String?)] = []
                 let group = DispatchGroup()
                 for result in results {
@@ -4199,6 +4319,11 @@ struct DiaryPhotoPicker: UIViewControllerRepresentable {
                 guard error == nil else {
                     completion(nil)
                     return
+                }
+                // 重新編碼 JPEG 移除 EXIF/GPS，並加密保護檔案
+                if let image = UIImage(contentsOfFile: imageURL.path),
+                   let jpeg = image.jpegData(compressionQuality: 0.92) {
+                    try? jpeg.write(to: imageURL, options: [.atomic, .completeFileProtection])
                 }
                 if let video = resources.first(where: { $0.type == .pairedVideo }) {
                     let videoFile = "\(base).mov"
@@ -4272,6 +4397,15 @@ struct ExpenseView: View {
 
     var body: some View {
         VStack(spacing: 14) {
+            NavigationLink {
+                LockGateView(feature: .income) { IncomeHomeView() }
+                    .lockPrompt(for: .income)
+            } label: {
+                PinkButtonLabel(title: "薪水計算", systemImage: "banknote")
+            }
+            .padding(.horizontal)
+            .padding(.top, 12)
+
             HStack(spacing: 12) {
                 summaryCard(title: "本月收入", amount: monthIncome)
                 summaryCard(title: "本月支出", amount: monthExpense)
@@ -5507,6 +5641,9 @@ struct CarrierView: View {
                 previewSection
                 chooseSection
                 lockCardSection
+                NavigationLink { CarrierRefreshSettingsView() } label: {
+                    PinkButtonLabel(title: "自動刷新設定", systemImage: "arrow.triangle.2.circlepath")
+                }
 
                 if !statusMessage.isEmpty {
                     Text(statusMessage)
@@ -5602,6 +5739,7 @@ struct CarrierView: View {
     private func startLockScreenOnlyCard() async {
         do {
             try await LockCardService.startLockScreenOnlyCard()
+            CarrierNotificationScheduler.recordCardStarted()
             statusMessage = "已設定"
         } catch {
             statusMessage = "設定失敗：\(error.localizedDescription)"

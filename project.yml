@@ -16,14 +16,14 @@ targets:
     info:
       path: LockPhoto/Info.plist
       properties:
-        CFBundleDisplayName: Noah Ark
+        CFBundleDisplayName: 諾雅方舟
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         ITSAppUsesNonExemptEncryption: false
         LSApplicationCategoryType: public.app-category.utilities
         NSSupportsLiveActivities: true
         NSPhotoLibraryAddUsageDescription: 用來把產生的鎖定畫面桌布儲存到照片
-        NSPhotoLibraryUsageDescription: 從照片加入圖片到日記，包括原況照片
+        NSPhotoLibraryUsageDescription: 整理相簿與從照片加入圖片到日記，包括原況照片。照片留在你的相簿，App 不儲存不上傳
         NSFaceIDUsageDescription: 用 Face ID 解鎖日記
         NSCalendarsFullAccessUsageDescription: 讀寫你的行事曆，讓諾亞方舟和 Apple 行事曆雙向同步
         NSRemindersFullAccessUsageDescription: 讀寫你的提醒事項，讓諾亞方舟和 Apple 提醒雙向同步
@@ -31,11 +31,11 @@ targets:
         NSHealthUpdateUsageDescription: 把姨媽來了的經期紀錄寫回健康
         LSApplicationQueriesSchemes:
           - comgooglemaps
+          - line
         UILaunchScreen: {}
         UIAppFonts:
           - NoahHand-Regular.ttf
           - NoahHand-Medium.ttf
-        UIUserInterfaceStyle: Light
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
           UISceneConfigurations: {}
