@@ -139,6 +139,17 @@ extension View {
         }
     }
 
+    /// 底下快捷列浮在內容上,每頁底部留出它的高度,
+    /// 最後一個按鈕/選項才能捲到快捷列上方並可點。
+    /// 透明區不攔截點擊。
+    func shortcutBarClearance() -> some View {
+        self.safeAreaInset(edge: .bottom, spacing: 0) {
+            Color.clear
+                .frame(height: 104)
+                .allowsHitTesting(false)
+        }
+    }
+
     func pinkBorderBox() -> some View {
         self
             .background(Theme.cream)
@@ -159,14 +170,17 @@ struct ContentView: View {
     var body: some View {
         TabView(selection: $selectedTab) {
             homeView
+                .shortcutBarClearance()
                 .tag(0)
                 .toolbar(.hidden, for: .tabBar)
             ForEach(Array(homeConfig.shortcutFeatures.enumerated()), id: \.offset) { index, feature in
                 NavigationStack { destination(for: feature) }
+                    .shortcutBarClearance()
                     .tag(index + 1)
                     .toolbar(.hidden, for: .tabBar)
             }
             NavigationStack { SettingsView() }
+                .shortcutBarClearance()
                 .tag(4)
                 .toolbar(.hidden, for: .tabBar)
         }
@@ -335,9 +349,7 @@ struct ContentView: View {
                 }
                 .padding(.horizontal)
                 .padding(.top, 24)
-                // 底下快捷列是 safeAreaInset 浮在上面,ScrollView 內容
-                // 要留足夠底部空間,最後的「編輯首頁」才不會被擋住按不到
-                .padding(.bottom, 120)
+                .padding(.bottom, 24)
             }
             .background(Theme.cream.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
