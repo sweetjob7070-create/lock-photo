@@ -4,7 +4,7 @@ import UIKit
 // MARK: - 外觀設定 + 更新提示 + 設定頁 + 分享到 LINE
 //
 // 主代理整合時要做的事:
-// 1. 外觀:在 LockPhotoApp / RootView 用 AppearanceStore.shared.colorScheme
+// 1. 外觀:在 NoahArkApp / RootView 用 AppearanceStore.shared.colorScheme
 //    套 .preferredColorScheme(...),並拿掉各頁 creamPage 裡寫死的 .light,
 //    不然選了深色也不會生效。project.yml 的 UIUserInterfaceStyle: Light
 //    也要拿掉或改掉,否則整個 App 被鎖在淺色。
@@ -103,7 +103,7 @@ enum UpdateCheckerError: LocalizedError {
 }
 
 enum UpdateChecker {
-    static let bundleID = "tw.naicha.lockphoto"
+    static let bundleID = "tw.naicha.noahark"
 
     // TestFlight 公開連結待填。不要編造連結,拿到真的連結再填進來,
     // 填了之後更新按鈕優先跳 TestFlight,留空就跳 App Store。

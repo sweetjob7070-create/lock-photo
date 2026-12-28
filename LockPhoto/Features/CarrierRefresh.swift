@@ -12,7 +12,7 @@ import UserNotifications
 //     serverPushEnabled 欄位保留在設定資料裡(舊資料相容),之後啟用再接回。
 //
 // 主代理整合時要做的事:
-// 1. 在 LockPhotoApp 的 init() 裡呼叫 CarrierNotificationDelegate.install(),
+// 1. 在 NoahArkApp 的 init() 裡呼叫 CarrierNotificationDelegate.install(),
 //    這樣 App 被結束後點通知進來也接得到(要在 App 啟動完成前掛上 delegate)。
 // 2. 每次成功放卡後呼叫 CarrierNotificationScheduler.recordCardStarted(),
 //    位置包括 CarrierView 按「上島顯示4小時」成功之後,和 StartLockCardIntent
@@ -236,7 +236,7 @@ enum CarrierNotificationScheduler {
 final class CarrierNotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
     static let shared = CarrierNotificationDelegate()
 
-    // 在 LockPhotoApp 的 init() 裡呼叫一次。
+    // 在 NoahArkApp 的 init() 裡呼叫一次。
     // 注意:如果之後其他功能也要用 UNUserNotificationCenter delegate,
     // 要改成一個共用 delegate 分派,不要互相覆蓋。
     static func install() {

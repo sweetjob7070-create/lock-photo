@@ -20,7 +20,7 @@ struct SyncSession: Codable {
 }
 
 enum SyncKeychain {
-    private static let service = "tw.naicha.lockphoto.supabase"
+    private static let service = "tw.naicha.noahark.supabase"
     private static let account = "session"
 
     static func save(_ session: SyncSession) {

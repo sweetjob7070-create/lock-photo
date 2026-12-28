@@ -30,7 +30,7 @@ enum SecureStoreError: Error {
 enum SecureStore {
     /// Keychain 服務名稱。整合時如果 bundle id 改了,這裡也要一起改,
     /// 否則會找不到舊金鑰、產生新金鑰,舊資料就解不開。
-    static let keychainService = "tw.naicha.lockphoto.securestore"
+    static let keychainService = "tw.naicha.noahark.securestore"
     static let keychainAccount = "aes-gcm-256"
 
     // MARK: 金鑰

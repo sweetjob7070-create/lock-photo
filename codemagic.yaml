@@ -1,6 +1,6 @@
 workflows:
-  lockphoto-unsigned:
-    name: LockPhoto unsigned IPA
+  noahark-unsigned:
+    name: NoahArk unsigned IPA
     max_build_duration: 30
     instance_type: mac_mini_m2
     environment:
@@ -29,8 +29,8 @@ workflows:
       - name: Build for iPhone without code signing
         script: |
           xcodebuild build \
-            -project LockPhoto.xcodeproj \
-            -scheme LockPhoto \
+            -project NoahArk.xcodeproj \
+            -scheme NoahArk \
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
@@ -42,7 +42,7 @@ workflows:
       - name: Ad-hoc sign with entitlements
         script: |
           APP_PATH=$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -type d | head -n 1)
-          codesign --force --sign - --entitlements LockPhotoWidget/LockPhotoWidget.entitlements "$APP_PATH/PlugIns/LockPhotoWidget.appex"
+          codesign --force --sign - --entitlements LockPhotoWidget/LockPhotoWidget.entitlements "$APP_PATH/PlugIns/NoahArkWidget.appex"
           codesign --force --sign - --entitlements LockPhoto/LockPhoto.entitlements "$APP_PATH"
           codesign -d --entitlements - "$APP_PATH" 2>&1 | grep -A2 application-groups
       - name: Package .app as unsigned .ipa
@@ -52,11 +52,11 @@ workflows:
           mkdir -p build/Payload
           cp -R "$APP_PATH" build/Payload/
           cd build
-          zip -qry LockPhoto-unsigned.ipa Payload
-          ls -lh LockPhoto-unsigned.ipa
+          zip -qry NoahArk-unsigned.ipa Payload
+          ls -lh NoahArk-unsigned.ipa
     artifacts:
-      - build/LockPhoto-unsigned.ipa
-  lockphoto-signed:
+      - build/NoahArk-unsigned.ipa
+  noahark-signed:
     name: Noah Ark signed IPA (ad hoc)
     max_build_duration: 30
     instance_type: mac_mini_m2
@@ -93,27 +93,27 @@ workflows:
             app-store-connect bundle-ids enable-capabilities "$RID" --capability "$@" || true
             app-store-connect bundle-ids capabilities "$RID" || true
           }
-          ensure_id tw.naicha.lockphoto HealthKit "App Groups"
-          ensure_id tw.naicha.lockphoto.widget "App Groups"
+          ensure_id tw.naicha.noahark HealthKit "App Groups" "Sign in with Apple"
+          ensure_id tw.naicha.noahark.widget "App Groups"
       - name: Set up signing
         script: |
           keychain initialize
-          for PID in $(app-store-connect profiles list --json --type IOS_APP_ADHOC | python3 -c 'import json,sys; d=json.load(sys.stdin); items=d if isinstance(d,list) else d.get("data",[]); print(" ".join(i["id"] for i in items if "lockphoto" in str(i).lower()))'); do app-store-connect profiles delete "$PID" --ignore-not-found || true; done
-          app-store-connect fetch-signing-files tw.naicha.lockphoto --type IOS_APP_ADHOC --create --delete-stale-profiles
-          app-store-connect fetch-signing-files tw.naicha.lockphoto.widget --type IOS_APP_ADHOC --create --delete-stale-profiles
+          for PID in $(app-store-connect profiles list --json --type IOS_APP_ADHOC | python3 -c 'import json,sys; d=json.load(sys.stdin); items=d if isinstance(d,list) else d.get("data",[]); print(" ".join(i["id"] for i in items if "noahark" in str(i).lower()))'); do app-store-connect profiles delete "$PID" --ignore-not-found || true; done
+          app-store-connect fetch-signing-files tw.naicha.noahark --type IOS_APP_ADHOC --create --delete-stale-profiles
+          app-store-connect fetch-signing-files tw.naicha.noahark.widget --type IOS_APP_ADHOC --create --delete-stale-profiles
           keychain add-certificates
-          xcode-project use-profiles --project LockPhoto.xcodeproj
+          xcode-project use-profiles --project NoahArk.xcodeproj
       - name: Build signed IPA
         script: |
-          xcode-project use-profiles --project LockPhoto.xcodeproj
+          xcode-project use-profiles --project NoahArk.xcodeproj
           xcode-project build-ipa \
-            --project LockPhoto.xcodeproj \
-            --scheme LockPhoto \
+            --project NoahArk.xcodeproj \
+            --scheme NoahArk \
             --export-options-plist "$HOME/export_options.plist" --disable-xcpretty
           ls -lh build/ios/ipa/
     artifacts:
       - build/ios/ipa/*.ipa
-  lockphoto-testflight:
+  noahark-testflight:
     name: Noah Ark TestFlight
     max_build_duration: 30
     instance_type: mac_mini_m2
@@ -127,7 +127,7 @@ workflows:
       - name: Check App Store Connect app record
         script: |
           set -x
-          app-store-connect apps list --json --bundle-id-identifier tw.naicha.lockphoto || true
+          app-store-connect apps list --json --bundle-id-identifier tw.naicha.noahark || true
           app-store-connect apps --help || true
       - name: Generate assets
         script: |
@@ -148,19 +148,32 @@ workflows:
           sed -i '' -E "s/CURRENT_PROJECT_VERSION: \"[0-9]+\"/CURRENT_PROJECT_VERSION: \"$BUILD_NO\"/g" project.yml
           grep CURRENT_PROJECT_VERSION project.yml
           xcodegen generate
+      - name: Ensure bundle IDs and capabilities
+        script: |
+          set -e
+          ensure_id() {
+            BID="$1"; shift
+            app-store-connect bundle-ids create "$BID" --platform IOS || true
+            RID=$(app-store-connect bundle-ids list --json --bundle-id-identifier "$BID" --strict-match-identifier | python3 -c 'import json,sys; d=json.load(sys.stdin); items=d if isinstance(d,list) else d.get("data",d.get("items",[])); print(items[0]["id"])')
+            echo "$BID resource $RID"
+            app-store-connect bundle-ids enable-capabilities "$RID" --capability "$@" || true
+            app-store-connect bundle-ids capabilities "$RID" || true
+          }
+          ensure_id tw.naicha.noahark HealthKit "App Groups" "Sign in with Apple"
+          ensure_id tw.naicha.noahark.widget "App Groups"
       - name: Set up distribution signing
         script: |
           keychain initialize
-          app-store-connect fetch-signing-files tw.naicha.lockphoto --type IOS_APP_STORE --create
-          app-store-connect fetch-signing-files tw.naicha.lockphoto.widget --type IOS_APP_STORE --create
+          app-store-connect fetch-signing-files tw.naicha.noahark --type IOS_APP_STORE --create
+          app-store-connect fetch-signing-files tw.naicha.noahark.widget --type IOS_APP_STORE --create
           keychain add-certificates
-          xcode-project use-profiles --project LockPhoto.xcodeproj
+          xcode-project use-profiles --project NoahArk.xcodeproj
       - name: Build IPA for App Store
         script: |
-          xcode-project use-profiles --project LockPhoto.xcodeproj
+          xcode-project use-profiles --project NoahArk.xcodeproj
           xcode-project build-ipa \
-            --project LockPhoto.xcodeproj \
-            --scheme LockPhoto \
+            --project NoahArk.xcodeproj \
+            --scheme NoahArk \
             --export-options-plist "$HOME/export_options.plist" --disable-xcpretty
           ls -lh build/ios/ipa/
     artifacts:

@@ -883,7 +883,7 @@ struct SubscriptionEditorView: View {
 // MARK: - 小工具摘要 (App 寫入 App Group,widget 讀)
 
 enum WidgetSummaryWriter {
-    static let suiteName = "group.tw.naicha.lockphoto"
+    static let suiteName = "group.tw.naicha.noahark"
     static let summaryKey = "noah.widget.summaries.v1"
     private static var lastRefresh = Date.distantPast
     private static var isRefreshing = false

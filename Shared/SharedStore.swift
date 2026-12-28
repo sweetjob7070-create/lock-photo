@@ -3,7 +3,7 @@ import Foundation
 import UIKit
 
 enum SharedStore {
-    static let appGroupID = "group.tw.naicha.lockphoto"
+    static let appGroupID = "group.tw.naicha.noahark"
     private static let imageFileName = "lock-image.png"
     private static let legacyImageFileName = "lock-image.jpg"
 

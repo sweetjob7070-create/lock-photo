@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct LockPhotoApp: App {
+struct NoahArkApp: App {
     init() {
         CarrierNotificationDelegate.install()
     }

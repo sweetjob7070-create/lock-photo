@@ -3,7 +3,7 @@ import SwiftUI
 import WidgetKit
 
 @main
-struct LockPhotoWidgetBundle: WidgetBundle {
+struct NoahArkWidgetBundle: WidgetBundle {
     var body: some Widget {
         LockImageWidget()
         NoahCalendarWidget()
@@ -274,7 +274,7 @@ struct FeatureSummaryProvider: TimelineProvider {
     }
 
     private func loadLines() -> [String] {
-        guard let defaults = UserDefaults(suiteName: "group.tw.naicha.lockphoto"),
+        guard let defaults = UserDefaults(suiteName: "group.tw.naicha.noahark"),
               let data = defaults.data(forKey: "noah.widget.summaries.v1"),
               let summaries = try? JSONDecoder().decode(
                 [String: [String]].self, from: data),

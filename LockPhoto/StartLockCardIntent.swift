@@ -39,7 +39,7 @@ struct ImportSubscriptionsIntent: AppIntent {
     }
 }
 
-struct LockPhotoShortcuts: AppShortcutsProvider {
+struct NoahArkShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
             intent: StartLockCardIntent(),
