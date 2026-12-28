@@ -25,18 +25,18 @@ enum Theme {
                            blue: CGFloat(v & 0xFF) / 255, alpha: 1)
         })
     }
-    static let cream = dynamic(light: 0xF7F2E9, dark: 0x171210)   // 布偶米白底 / 深色巧克力黑底
-    static let pink = dynamic(light: 0x2E211B, dark: 0xF7F2E9)    // 黑白貓斑紋巧克力黑 / 深色米白字
-    static let accent = dynamic(light: 0x5F7F96, dark: 0x9DBBD2)  // 布偶藍眼睛
+    static let cream = dynamic(light: 0xFBF6EE, dark: 0x171210)   // 布偶米白底 / 深色巧克力黑底
+    static let pink = dynamic(light: 0x7A563E, dark: 0xFBF6EE)    // 黑白貓斑紋巧克力黑 / 深色米白字
+    static let accent = dynamic(light: 0x6F9BB8, dark: 0x9DBBD2)  // 布偶藍眼睛
     static let blueEye = accent
-    static let yellowEye = dynamic(light: 0x9A711F, dark: 0xD8AE55) // 黑白貓黃眼睛
-    static let nosePink = dynamic(light: 0xB95F78, dark: 0xD98FA3)  // 鼻子肉球粉，只作小標記
-    static let brownMarking = dynamic(light: 0x6E5D4A, dark: 0xB7A48E) // 布偶褐色斑紋
+    static let yellowEye = dynamic(light: 0xB98A2F, dark: 0xD8AE55) // 黑白貓黃眼睛
+    static let nosePink = dynamic(light: 0xC47B92, dark: 0xD98FA3)  // 鼻子肉球粉，只作小標記
+    static let brownMarking = dynamic(light: 0x9A7F6D, dark: 0xB7A48E) // 布偶褐色斑紋
     static let card = dynamic(light: 0xFFFFFF, dark: 0x261D18)    // 黑白貓白底 / 深色卡片
-    static let soft = dynamic(light: 0xE9DFD2, dark: 0x33271F)
-    static let text = dynamic(light: 0x2E211B, dark: 0xF7F2E9)
-    static let muted = dynamic(light: 0x6E5D4A, dark: 0xB7A48E)
-    static let onPink = dynamic(light: 0xF7F2E9, dark: 0x211711)
+    static let soft = dynamic(light: 0xF3E7D8, dark: 0x33271F)
+    static let text = dynamic(light: 0x5B4032, dark: 0xFBF6EE)
+    static let muted = dynamic(light: 0x9A7F6D, dark: 0xB7A48E)
+    static let onPink = dynamic(light: 0xFFFFFF, dark: 0x211711)
 
     static func hex(_ value: UInt32) -> Color {
         Color(
