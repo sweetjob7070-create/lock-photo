@@ -13,8 +13,9 @@ import SwiftUI
 import UniformTypeIdentifiers
 import WidgetKit
 
-// 貓咪奶茶配色：淺色奶茶底+深暖棕字+粉色點綴，深色夜晚方舟(大多黑)。
-// cream/pink 為相容舊名：cream=底色，pink=主要強調/文字色，隨系統淺深自動切換。
+// 兩隻貓配色：布偶貓米白底、褐色斑紋、藍眼睛；黑白貓白色底、
+// 黑色斑紋在光下呈巧克力色、黃眼睛。粉色只保留給鼻子肉球與經期標記。
+// cream/pink 為相容舊名：cream=底色，pink=主要文字/按鈕色，隨系統淺深自動切換。
 enum Theme {
     static func dynamic(light: UInt32, dark: UInt32) -> Color {
         Color(UIColor { trait in
@@ -24,14 +25,18 @@ enum Theme {
                            blue: CGFloat(v & 0xFF) / 255, alpha: 1)
         })
     }
-    static let cream = dynamic(light: 0xFBF4EA, dark: 0x100D0B)   // 底色
-    static let pink = dynamic(light: 0xA9445E, dark: 0xE88AA0)    // 主要文字/按鈕(深粉淺色可讀)
-    static let accent = dynamic(light: 0xD96C82, dark: 0xE88AA0)  // 粉色點綴
-    static let card = dynamic(light: 0xFFFDF8, dark: 0x211B17)
-    static let soft = dynamic(light: 0xF3E2D3, dark: 0x2C2320)
-    static let text = dynamic(light: 0x4A382E, dark: 0xF6EBDD)
-    static let muted = dynamic(light: 0x9A7F6D, dark: 0xB9A08F)
-    static let onPink = dynamic(light: 0xFFFDF8, dark: 0x211B17)
+    static let cream = dynamic(light: 0xF7F2E9, dark: 0x171210)   // 布偶米白底 / 深色巧克力黑底
+    static let pink = dynamic(light: 0x2E211B, dark: 0xF7F2E9)    // 黑白貓斑紋巧克力黑 / 深色米白字
+    static let accent = dynamic(light: 0x5F7F96, dark: 0x9DBBD2)  // 布偶藍眼睛
+    static let blueEye = accent
+    static let yellowEye = dynamic(light: 0x9A711F, dark: 0xD8AE55) // 黑白貓黃眼睛
+    static let nosePink = dynamic(light: 0xB95F78, dark: 0xD98FA3)  // 鼻子肉球粉，只作小標記
+    static let brownMarking = dynamic(light: 0x6E5D4A, dark: 0xB7A48E) // 布偶褐色斑紋
+    static let card = dynamic(light: 0xFFFFFF, dark: 0x261D18)    // 黑白貓白底 / 深色卡片
+    static let soft = dynamic(light: 0xE9DFD2, dark: 0x33271F)
+    static let text = dynamic(light: 0x2E211B, dark: 0xF7F2E9)
+    static let muted = dynamic(light: 0x6E5D4A, dark: 0xB7A48E)
+    static let onPink = dynamic(light: 0xF7F2E9, dark: 0x211711)
 
     static func hex(_ value: UInt32) -> Color {
         Color(
@@ -6036,17 +6041,17 @@ struct PeriodCalendarView: View {
                         }
                         .frame(maxWidth: .infinity)
                         .frame(height: 34)
-                        .background(period ? Theme.pink : (predicted ? Theme.pink.opacity(0.18) : Theme.cream))
+                        .background(period ? Theme.nosePink : (predicted ? Theme.nosePink.opacity(0.18) : Theme.cream))
                         .clipShape(Circle())
                         .overlay {
                             if predicted && !period {
                                 // 預計經期:虛線圈(今天也是預計日時縮到粗圈內側)
-                                Circle().stroke(Theme.pink, style: StrokeStyle(lineWidth: 1.5, dash: [3, 2.5]))
+                                Circle().stroke(Theme.nosePink, style: StrokeStyle(lineWidth: 1.5, dash: [3, 2.5]))
                                     .padding(isToday ? 5 : 0)
                             }
                             if isToday {
                                 // 今天特殊標示:粗粉圈,經期時改米白粗圈以區分
-                                Circle().stroke(period ? Theme.cream : Theme.pink, lineWidth: 3)
+                                Circle().stroke(period ? Theme.cream : Theme.yellowEye, lineWidth: 3)
                                     .padding(1)
                             } else if isSelected && !period && !predicted {
                                 Circle().stroke(Theme.pink, lineWidth: 2)
@@ -6059,19 +6064,19 @@ struct PeriodCalendarView: View {
 
             HStack(spacing: 16) {
                 HStack(spacing: 5) {
-                    Circle().fill(Theme.pink).frame(width: 10, height: 10)
+                    Circle().fill(Theme.nosePink).frame(width: 10, height: 10)
                     Text("經期").font(.caption).foregroundStyle(Theme.pink)
                 }
                 HStack(spacing: 5) {
                     Circle()
-                        .fill(Theme.pink.opacity(0.18))
-                        .overlay { Circle().stroke(Theme.pink, style: StrokeStyle(lineWidth: 1.5, dash: [2.5, 2])) }
+                        .fill(Theme.nosePink.opacity(0.18))
+                        .overlay { Circle().stroke(Theme.nosePink, style: StrokeStyle(lineWidth: 1.5, dash: [2.5, 2])) }
                         .frame(width: 10, height: 10)
                     Text("預計經期").font(.caption).foregroundStyle(Theme.pink)
                 }
                 HStack(spacing: 5) {
                     Circle()
-                        .stroke(Theme.pink, lineWidth: 3)
+                        .stroke(Theme.yellowEye, lineWidth: 3)
                         .frame(width: 10, height: 10)
                     Text("今天").font(.caption).foregroundStyle(Theme.pink)
                 }
