@@ -21,6 +21,11 @@ struct RootView: View {
         ZStack {
             ContentView()
                 .preferredColorScheme(appearance.colorScheme)
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active {
+                        WidgetSummaryWriter.refresh(force: true)
+                    }
+                }
             // 更新提示目前隱藏(TestFlight 連結未定):不掛 .updatePrompt(),
             // UpdateChecker 外殼保留在 AppSettings.swift,使用者看不到也點不到。
 

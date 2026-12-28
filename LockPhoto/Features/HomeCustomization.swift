@@ -21,6 +21,8 @@ enum HomeFeature: String, CaseIterable, Codable, Identifiable {
     case inventory
     case carrier
     case album
+    case milestones
+    case subscriptions
     case settings
 
     var id: String { rawValue }
@@ -36,6 +38,8 @@ enum HomeFeature: String, CaseIterable, Codable, Identifiable {
         case .inventory: return "庫存盤點"
         case .carrier: return "載具條碼"
         case .album: return "整理相簿"
+        case .milestones: return "紀念日倒數日"
+        case .subscriptions: return "訂閱管理"
         case .settings: return "設定"
         }
     }
@@ -51,6 +55,8 @@ enum HomeFeature: String, CaseIterable, Codable, Identifiable {
         case .inventory: return "shippingbox"
         case .carrier: return "barcode.viewfinder"
         case .album: return "photo.on.rectangle.angled"
+        case .milestones: return "calendar.badge.heart"
+        case .subscriptions: return "creditcard"
         case .settings: return "gearshape"
         }
     }
@@ -67,6 +73,8 @@ enum HomeFeature: String, CaseIterable, Codable, Identifiable {
         case .inventory: return "家裡有什麼，一看就知道"
         case .carrier: return "發票載具條碼放鎖定畫面"
         case .album: return "整理相簿，找重複和截圖"
+        case .milestones: return "紀念日和倒數日"
+        case .subscriptions: return "訂閱金額與扣款提醒"
         case .settings: return "調整首頁和 App 設定"
         }
     }
@@ -89,6 +97,36 @@ enum HomeFeature: String, CaseIterable, Codable, Identifiable {
     static var defaultOrder: [HomeFeature] { allCases }
 }
 
+// MARK: 首頁卡片大小與樣式
+
+enum HomeCardSize: String, Codable, CaseIterable {
+    case large
+    case small
+    var title: String { self == .large ? "大卡" : "小卡" }
+}
+
+enum HomeCardStyle: String, Codable, CaseIterable {
+    case brownFrame
+    case white
+    var title: String { self == .brownFrame ? "咖色框" : "白底" }
+}
+
+struct HomeCardLayout: Codable, Equatable {
+    var size: HomeCardSize
+    var style: HomeCardStyle
+
+    init(size: HomeCardSize, style: HomeCardStyle) {
+        self.size = size
+        self.style = style
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        size = try container.decodeIfPresent(HomeCardSize.self, forKey: .size) ?? .small
+        style = try container.decodeIfPresent(HomeCardStyle.self, forKey: .style) ?? .white
+    }
+}
+
 // MARK: 設定 model
 
 struct HomeConfig: Codable, Equatable {
@@ -104,10 +142,40 @@ struct HomeConfig: Codable, Equatable {
     var showBalanceCardOnHome: Bool = false
     /// 底下快捷列中間三個 (左主頁、右設定固定),使用者自己設定
     var shortcutFeatures: [HomeFeature] = [.habit, .carrier, .expense]
+    /// 每個功能的首頁卡大小與樣式,自由組合
+    var cardLayouts: [String: HomeCardLayout] = [:]
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        orderedFeatures = try container.decodeIfPresent(
+            [HomeFeature].self, forKey: .orderedFeatures) ?? HomeFeature.defaultOrder
+        hiddenFeatures = try container.decodeIfPresent(
+            Set<HomeFeature>.self, forKey: .hiddenFeatures) ?? []
+        hasCompletedFirstLaunch = try container.decodeIfPresent(
+            Bool.self, forKey: .hasCompletedFirstLaunch) ?? false
+        showPeriodCardOnHome = try container.decodeIfPresent(
+            Bool.self, forKey: .showPeriodCardOnHome) ?? false
+        showBalanceCardOnHome = try container.decodeIfPresent(
+            Bool.self, forKey: .showBalanceCardOnHome) ?? false
+        shortcutFeatures = try container.decodeIfPresent(
+            [HomeFeature].self, forKey: .shortcutFeatures) ?? [.habit, .carrier, .expense]
+        cardLayouts = try container.decodeIfPresent(
+            [String: HomeCardLayout].self, forKey: .cardLayouts) ?? [:]
+    }
+
+    func cardLayout(for feature: HomeFeature) -> HomeCardLayout {
+        if let layout = cardLayouts[feature.rawValue] { return layout }
+        return feature == .habit
+            ? HomeCardLayout(size: .large, style: .brownFrame)
+            : HomeCardLayout(size: .small, style: .white)
+    }
 
     /// 首頁實際要顯示的功能 (已排序、已濾掉隱藏)
     var visibleFeatures: [HomeFeature] {
-        orderedFeatures.filter { !hiddenFeatures.contains($0) }
+        // 設定固定在底下快捷列最右邊,首頁不再放設定卡
+        orderedFeatures.filter { $0 != .settings && !hiddenFeatures.contains($0) }
     }
 
     func isVisible(_ feature: HomeFeature) -> Bool {
@@ -183,6 +251,14 @@ final class HomeConfigStore: ObservableObject {
         config.isVisible(feature)
     }
 
+    func cardLayout(for feature: HomeFeature) -> HomeCardLayout {
+        config.cardLayout(for: feature)
+    }
+
+    func setCardLayout(_ layout: HomeCardLayout, for feature: HomeFeature) {
+        config.cardLayouts[feature.rawValue] = layout
+    }
+
     // MARK: 修改
 
     /// 顯示/隱藏某功能。隱藏只影響首頁顯示，不刪任何資料；設定不可隱藏。
@@ -198,6 +274,13 @@ final class HomeConfigStore: ObservableObject {
     /// List onMove 直接接這個
     func move(fromOffsets source: IndexSet, toOffset destination: Int) {
         config.orderedFeatures.move(fromOffsets: source, toOffset: destination)
+    }
+
+    /// 編輯頁只列首頁功能 (不含設定),用可見清單的索引搬移
+    func moveVisible(fromOffsets source: IndexSet, toOffset destination: Int) {
+        var visible = config.orderedFeatures.filter { $0 != .settings }
+        visible.move(fromOffsets: source, toOffset: destination)
+        config.orderedFeatures = visible + [.settings]
     }
 
     /// 第一次啟動挑選完成：沒選的先隱藏 (資料不刪)，選好的依預設順序排前面。
@@ -312,7 +395,7 @@ struct FirstLaunchPickerView: View {
                     }
 
                     VStack(spacing: 12) {
-                        ForEach(HomeFeature.allCases) { feature in
+                        ForEach(HomeFeature.allCases.filter { $0 != .settings }) { feature in
                             pickerRow(feature)
                         }
                     }
@@ -383,7 +466,7 @@ struct HomeEditView: View {
     var body: some View {
         List {
             Section {
-                ForEach(store.orderedFeatures) { feature in
+                ForEach(store.orderedFeatures.filter { $0 != .settings }) { feature in
                     HStack(spacing: 12) {
                         HomeFeatureLabelView(feature: feature)
                         Spacer()
@@ -400,13 +483,43 @@ struct HomeEditView: View {
                     .listRowBackground(Theme.cream)
                 }
                 .onMove { source, destination in
-                    store.move(fromOffsets: source, toOffset: destination)
+                    store.moveVisible(fromOffsets: source, toOffset: destination)
                 }
             } header: {
                 Text("首頁顯示順序")
                     .foregroundStyle(Theme.pink)
             } footer: {
                 Text("按住一列拖曳可以調整順序。關掉開關只是把功能從首頁收起來，裡面的資料完全不會被刪掉，之後打開就回來了。")
+                    .foregroundStyle(Theme.pink.opacity(0.75))
+            }
+
+            Section {
+                ForEach(store.orderedFeatures.filter { $0 != .settings }) { feature in
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label(feature.title, systemImage: feature.systemImage)
+                            .foregroundStyle(Theme.pink)
+                        HStack(spacing: 12) {
+                            Picker("大小", selection: cardSizeBinding(feature)) {
+                                ForEach(HomeCardSize.allCases, id: \.self) { size in
+                                    Text(size.title).tag(size)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            Picker("樣式", selection: cardStyleBinding(feature)) {
+                                ForEach(HomeCardStyle.allCases, id: \.self) { style in
+                                    Text(style.title).tag(style)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                        }
+                    }
+                    .listRowBackground(Theme.cream)
+                }
+            } header: {
+                Text("首頁卡片大小與樣式")
+                    .foregroundStyle(Theme.pink)
+            } footer: {
+                Text("每個功能自己選大卡或小卡、咖色框咖色字或白底,自由組合。")
                     .foregroundStyle(Theme.pink.opacity(0.75))
             }
 
@@ -485,6 +598,28 @@ struct HomeEditView: View {
         Binding(
             get: { store.isVisible(feature) },
             set: { store.setVisible(feature, $0) }
+        )
+    }
+
+    private func cardSizeBinding(_ feature: HomeFeature) -> Binding<HomeCardSize> {
+        Binding(
+            get: { store.cardLayout(for: feature).size },
+            set: {
+                var layout = store.cardLayout(for: feature)
+                layout.size = $0
+                store.setCardLayout(layout, for: feature)
+            }
+        )
+    }
+
+    private func cardStyleBinding(_ feature: HomeFeature) -> Binding<HomeCardStyle> {
+        Binding(
+            get: { store.cardLayout(for: feature).style },
+            set: {
+                var layout = store.cardLayout(for: feature)
+                layout.style = $0
+                store.setCardLayout(layout, for: feature)
+            }
         )
     }
 

@@ -159,38 +159,94 @@ struct ContentView: View {
     var body: some View {
         TabView(selection: $selectedTab) {
             homeView
-                .tabItem { Label("主頁", systemImage: "house.fill") }
                 .tag(0)
+                .toolbar(.hidden, for: .tabBar)
             ForEach(Array(homeConfig.shortcutFeatures.enumerated()), id: \.offset) { index, feature in
                 NavigationStack { destination(for: feature) }
-                    .tabItem { Label(feature.title, systemImage: feature.systemImage) }
                     .tag(index + 1)
+                    .toolbar(.hidden, for: .tabBar)
             }
             NavigationStack { SettingsView() }
-                .tabItem { Label("設定", systemImage: "gearshape.fill") }
                 .tag(4)
+                .toolbar(.hidden, for: .tabBar)
         }
         .tint(Theme.pink)
+        .safeAreaInset(edge: .bottom) { shortcutBar }
+        .onAppear { WidgetSummaryWriter.refresh(force: true) }
+        .onReceive(NotificationCenter.default.publisher(
+            for: UserDefaults.didChangeNotification)) { _ in
+            WidgetSummaryWriter.refresh()
+        }
+    }
+
+    /// 底下快捷列:最左主頁、最右設定固定,中間三個長按可更改
+    private var shortcutBar: some View {
+        HStack(spacing: 0) {
+            shortcutButton(title: "主頁", systemImage: "house.fill", tag: 0)
+            ForEach(Array(homeConfig.shortcutFeatures.enumerated()),
+                    id: \.offset) { index, feature in
+                shortcutButton(title: feature.title,
+                               systemImage: feature.systemImage,
+                               tag: index + 1)
+                    .contextMenu {
+                        ForEach(HomeFeature.allCases.filter { $0 != .settings }) { option in
+                            Button {
+                                homeConfig.setShortcut(option, at: index)
+                            } label: {
+                                Label(option.title, systemImage: option.systemImage)
+                            }
+                        }
+                    }
+            }
+            shortcutButton(title: "設定", systemImage: "gearshape.fill", tag: 4)
+        }
+        .padding(.horizontal, 8)
+        .padding(.top, 8)
+        .padding(.bottom, 4)
+        .background(Theme.cream.opacity(0.96))
+        .overlay(alignment: .top) {
+            Rectangle().fill(Theme.soft).frame(height: 1)
+        }
+    }
+
+    private func shortcutButton(title: String, systemImage: String, tag: Int) -> some View {
+        Button { selectedTab = tag } label: {
+            VStack(spacing: 3) {
+                Image(systemName: systemImage)
+                    .font(.title3)
+                Text(title)
+                    .font(.caption2)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            .foregroundStyle(selectedTab == tag ? Theme.pink : Theme.muted)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
     }
 
     private var homeView: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 24) {
-                    if homeConfig.isVisible(.habit) {
-                        NavigationLink { HabitView() } label: { HomeHabitCardView() }
-                            .buttonStyle(.plain)
-                    }
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 12),
-                                        GridItem(.flexible(), spacing: 12)],
-                              spacing: 12) {
-                        ForEach(homeConfig.visibleFeatures.filter { $0 != .habit }) { feature in
-                            NavigationLink {
-                                destination(for: feature)
-                            } label: {
-                                HomeFeatureCardView(feature: feature)
+                VStack(spacing: 12) {
+                    ForEach(Array(homeRows.enumerated()), id: \.offset) { _, row in
+                        HStack(spacing: 12) {
+                            ForEach(row) { feature in
+                                NavigationLink {
+                                    destination(for: feature)
+                                } label: {
+                                    HomeFeatureCardView(feature: feature)
+                                }
+                                .buttonStyle(.plain)
+                                .frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(.plain)
+                            if row.count == 1,
+                               homeConfig.cardLayout(for: row[0]).size == .small {
+                                Color.clear.frame(maxWidth: .infinity)
+                            }
                         }
                     }
                     // 意見箱、訂閱與支持目前隱藏:需要註冊/伺服器/金流,
@@ -202,14 +258,6 @@ struct ContentView: View {
                                 .font(.subheadline.bold()).foregroundStyle(Theme.pink)
                         }
                         Spacer()
-                        NavigationLink { BackupView() } label: {
-                            Image(systemName: "externaldrive")
-                                .font(.subheadline.bold())
-                                .foregroundStyle(Theme.onPink)
-                                .frame(width: 44, height: 44)
-                                .background(Theme.pink)
-                                .clipShape(Circle())
-                        }
                     }
                 }
                 .padding(.horizontal)
@@ -234,22 +282,64 @@ struct ContentView: View {
         }
     }
 
+    /// 大卡占一整列,小卡兩張一排,依使用者選的大小自由組合
+    private var homeRows: [[HomeFeature]] {
+        var rows: [[HomeFeature]] = []
+        var pendingSmall: HomeFeature?
+        for feature in homeConfig.visibleFeatures {
+            if homeConfig.cardLayout(for: feature).size == .large {
+                if let pendingSmall {
+                    rows.append([pendingSmall])
+                    pendingSmall = nil
+                }
+                rows.append([feature])
+            } else if let pending = pendingSmall {
+                rows.append([pending, feature])
+                pendingSmall = nil
+            } else {
+                pendingSmall = feature
+            }
+        }
+        if let pendingSmall { rows.append([pendingSmall]) }
+        return rows
+    }
+
     @ViewBuilder
     private func destination(for feature: HomeFeature) -> some View {
         switch feature {
-        case .habit: HabitView()
-        case .period: PeriodView()
-        case .notes: NotesView()
+        case .habit:
+            HabitView().helpHint(id: "habit",
+                text: "點圓圈打卡,連續天數慢慢累積,斷了也不會懲罰你。")
+        case .period:
+            PeriodView().helpHint(id: "period",
+                text: "記錄經期開始和結束,App 會預測下次日期,並可同步 Apple 健康。")
+        case .notes:
+            NotesView().helpHint(id: "notes",
+                text: "記事、提醒和行事曆在這裡,和 Apple 提醒事項、行事曆雙向同步。")
         case .diary:
             // 鎖定系統閘門:有舊 PIN 時自動維持上鎖,進去先 Face ID、
             // 失敗點藍色「輸入今日片段密碼」才輸 PIN,輸對自動解鎖。
             LockGateView(feature: .diary) { DiaryView() }
                 .lockPrompt(for: .diary)
-        case .expense: ExpenseView()
-        case .shopping: ShoppingListView()
-        case .inventory: InventoryView()
-        case .carrier: CarrierView()
-        case .album: AlbumOrganizerView()
+        case .expense:
+            ExpenseView().helpHint(id: "expense",
+                text: "記支出和收入,薪水計算在這個功能裡面。")
+        case .shopping:
+            ShoppingListView().helpHint(id: "shopping",
+                text: "要買的先記下來,買了打勾,消耗品可以設定重複提醒。")
+        case .inventory:
+            InventoryView().helpHint(id: "inventory",
+                text: "記家裡庫存數量,低於門檻會提醒快沒了。")
+        case .carrier:
+            CarrierView().helpHint(id: "carrier",
+                text: "選好載具圖片按「圖片顯示4小時」,條碼會出現在鎖定畫面大卡。")
+        case .album:
+            AlbumOrganizerView().helpHint(id: "album",
+                text: "App 只是媒介,不儲存你的照片影片,刪除會跳系統確認。")
+        case .milestones:
+            MilestonesView()
+        case .subscriptions:
+            SubscriptionsView()
         case .settings: SettingsView()
         }
     }
@@ -283,13 +373,19 @@ struct HomeFeatureCardView: View {
             }
             Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, minHeight: 92, alignment: .topLeading)
+        .frame(maxWidth: .infinity,
+               minHeight: homeConfig.cardLayout(for: feature).size == .large ? 110 : 92,
+               alignment: .topLeading)
         .padding(14)
-        .background(Theme.card)
+        .background(homeConfig.cardLayout(for: feature).style == .brownFrame
+                    ? Theme.cream : Theme.card)
         .clipShape(RoundedRectangle(cornerRadius: 16))
         .overlay {
             RoundedRectangle(cornerRadius: 16)
-                .stroke(Theme.soft, lineWidth: 1)
+                .stroke(homeConfig.cardLayout(for: feature).style == .brownFrame
+                        ? Theme.pink : Theme.soft,
+                        lineWidth: homeConfig.cardLayout(for: feature).style == .brownFrame
+                        ? 1.5 : 1)
         }
     }
 
@@ -311,7 +407,9 @@ struct HomeFeatureCardView: View {
         let calendar = Calendar.current
         switch feature {
         case .habit:
-            return ["每天打卡，慢慢養成"]
+            let store = HabitStore.shared
+            if store.habits.isEmpty { return ["還沒有習慣，點進來加一個小小的"] }
+            return ["今日完成 \(store.todayDoneCount)/\(store.todayTotalCount)"]
         case .period:
             guard homeConfig.showPeriodCardOnHome else {
                 return ["經期紀錄與預測"]
@@ -386,6 +484,18 @@ struct HomeFeatureCardView: View {
             return [SharedStore.loadImage() == nil ? "還沒設定圖片" : "鎖屏顯示已設定"]
         case .album:
             return ["找重複、截圖、大檔案"]
+        case .milestones:
+            let items = MilestoneStore.shared.items.sorted {
+                $0.nextOccurrence(onOrAfter: Date())
+                    < $1.nextOccurrence(onOrAfter: Date())
+            }
+            guard let first = items.first else { return ["還沒有紀念日"] }
+            return ["\(first.name) \(first.displayText(on: Date()))"]
+        case .subscriptions:
+            let store = SubscriptionStore.shared
+            let active = store.items.filter { !$0.isCancelled }
+            if active.isEmpty { return ["還沒有訂閱"] }
+            return ["每月 NT$ \(Int(store.monthlyTotal.rounded()))"]
         case .settings:
             return ["首頁、鎖定、備份"]
         }
@@ -465,7 +575,7 @@ struct BackupView: View {
     @State private var showImportCode = false
     @State private var pendingImportURL: URL?
 
-    private let dataKeys = ["noah.notes.v1", "noah.vault.v1", "noah.diary.v1", "noah.expenses.v1", "noah.shopping.v1", "noah.inventory.v1", "noah.period.v1", "noah.milestones.v1", "noah.habits.v1", "noah.home.config.v1", "noah.income.entries.v1", "noah.income.identities.v1", "noah.feedback.drafts.v1", "noah.carrier.refresh.v1"]
+    private let dataKeys = ["noah.notes.v1", "noah.vault.v1", "noah.diary.v1", "noah.expenses.v1", "noah.shopping.v1", "noah.inventory.v1", "noah.period.v1", "noah.milestones.v1", "noah.habits.v1", "noah.home.config.v1", "noah.income.entries.v1", "noah.income.identities.v1", "noah.feedback.drafts.v1", "noah.carrier.refresh.v1", "noah.subscriptions.v1"]
     /// 本機以 SecureStore 加密儲存的 key。匯出先解密再用備份碼加密,
     /// 匯入用這支手機的金鑰重新加密;絕不把本機密文原樣搬進備份,
     /// 否則換手機還原永遠解不開。
@@ -6469,6 +6579,7 @@ struct CarrierView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 previewSection
+                CarrierCountdownView()
                 chooseSection
                 lockCardSection
                 NavigationLink { CarrierRefreshSettingsView() } label: {

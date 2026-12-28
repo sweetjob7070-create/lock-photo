@@ -344,6 +344,8 @@ struct SettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 appearanceSection
+                helpSection
+                backupSection
                 lockSection
                 milestoneCalendarSection
                 carrierRefreshSection
@@ -378,6 +380,39 @@ struct SettingsView: View {
             .pickerStyle(.segmented)
 
             Text("跟隨系統就是跟著 iPhone 的淺色/深色走。淺色是貓咪奶茶,深色是夜晚方舟。")
+                .font(.footnote)
+                .foregroundStyle(Theme.pink)
+        }
+    }
+
+    private var helpSection: some View {
+        sectionCard {
+            Toggle(isOn: Binding(
+                get: { HelpTextSettings.showAll },
+                set: { UserDefaults.standard.set($0, forKey: HelpTextSettings.showAllKey) }
+            )) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Label("顯示說明文字", systemImage: "lightbulb")
+                        .font(.headline)
+                        .foregroundStyle(Theme.pink)
+                    Text("打開後每個功能頁都會顯示說明;關掉只在第一次進功能時顯示。")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.pink)
+                }
+            }
+            .tint(Theme.pink)
+        }
+    }
+
+    private var backupSection: some View {
+        sectionCard {
+            NavigationLink {
+                BackupView()
+            } label: {
+                settingsRow(title: "備份", systemImage: "externaldrive")
+            }
+            .buttonStyle(.plain)
+            Text("加密匯出和匯入備份,存到你自己的 iCloud 雲碟。")
                 .font(.footnote)
                 .foregroundStyle(Theme.pink)
         }

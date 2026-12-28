@@ -20,6 +20,25 @@ struct StartLockCardIntent: LiveActivityIntent {
     }
 }
 
+/// 捷徑「更新訂閱」最後一步:接收辨識出的訂閱頁文字,解析後更新訂閱管理。
+struct ImportSubscriptionsIntent: AppIntent {
+    static var title: LocalizedStringResource = "匯入訂閱"
+    static var description = IntentDescription(
+        "把訂閱頁截圖辨識出的文字傳進諾雅方舟,更新訂閱清單。"
+    )
+    static var openAppWhenRun: Bool = true
+
+    @Parameter(title: "訂閱頁文字")
+    var text: String
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        let parsed = SubscriptionTextParser.parse(text)
+        let count = SubscriptionStore.shared.mergeImported(parsed)
+        return .result(dialog: "已更新 \(count) 筆訂閱")
+    }
+}
+
 struct LockPhotoShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(
@@ -30,6 +49,15 @@ struct LockPhotoShortcuts: AppShortcutsProvider {
             ],
             shortTitle: "鎖屏顯示",
             systemImageName: "lock.rectangle.stack"
+        )
+        AppShortcut(
+            intent: ImportSubscriptionsIntent(),
+            phrases: [
+                "用 \(.applicationName) 匯入訂閱",
+                "在 \(.applicationName) 匯入訂閱"
+            ],
+            shortTitle: "匯入訂閱",
+            systemImageName: "creditcard"
         )
     }
 }
