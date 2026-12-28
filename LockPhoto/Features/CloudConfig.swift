@@ -21,6 +21,6 @@ enum AuthConfig {
     static let googleWebClientID = "791124882823-juhu9p5eibl4gobtdris959tk1u5agp3.apps.googleusercontent.com"
     static let lineChannelID = "2013471664"
     static let googleProviderConfigured = true
-    static let lineProviderConfigured = false
+    static let lineProviderConfigured = true
     static let lineProviderSlug = "custom:line"
 }
