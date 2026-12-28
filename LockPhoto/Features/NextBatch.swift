@@ -249,6 +249,10 @@ final class SubscriptionStore: ObservableObject {
 
     @Published var items: [SubscriptionItem] = [] {
         didSet {
+            // 初始化載入時絕不能呼叫 WidgetSummaryWriter:它會回頭存取
+            // SubscriptionStore.shared,而 shared 的 dispatch_once 還沒完成,
+            // 遞迴鎖死閃退 (2026-12-29 crash log)。
+            guard !isLoading else { return }
             save()
             scheduleNotifications()
             WidgetSummaryWriter.refresh()
@@ -882,10 +886,16 @@ enum WidgetSummaryWriter {
     static let suiteName = "group.tw.naicha.lockphoto"
     static let summaryKey = "noah.widget.summaries.v1"
     private static var lastRefresh = Date.distantPast
+    private static var isRefreshing = false
 
     static func refresh(force: Bool = false) {
+        // 防重入:buildSummaries 會存取各 store 的 shared,
+        // 若某 store 初始化途中觸發 refresh,遞迴進來直接跳過。
+        guard !isRefreshing else { return }
         let now = Date()
         guard force || now.timeIntervalSince(lastRefresh) > 2 else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
         lastRefresh = now
         let summaries = buildSummaries()
         if let defaults = UserDefaults(suiteName: suiteName),
