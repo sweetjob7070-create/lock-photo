@@ -541,6 +541,12 @@ final class CloudSyncStore: ObservableObject {
         }
     }
 
+    /// 給意見箱/LINE 綁定頁用的已登入 REST 呼叫。
+    func restData(method: String = "GET", path: String,
+                  query: [URLQueryItem] = [], body: [String: Any]? = nil) async throws -> Data {
+        try await request(method, path: path, query: query, body: body, authorized: true)
+    }
+
     var conflictBackupCount: Int {
         UserDefaults.standard.dictionaryRepresentation().keys
             .filter { $0.hasPrefix("noah.sync.conflict.") }.count
@@ -828,6 +834,174 @@ struct AccountSyncView: View {
                     .foregroundStyle(bound ? Theme.accent : Theme.muted)
             }
             if !bound { content() }
+        }
+    }
+}
+
+// MARK: - 聯絡開發者 / 意見箱
+
+struct FeedbackMessage: Identifiable, Decodable {
+    let id: String
+    let content: String
+    let status: String
+    let reply: String?
+    let created_at: String
+}
+
+struct FeedbackView: View {
+    @ObservedObject private var sync = CloudSyncStore.shared
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var draft = ""
+    @State private var messages: [FeedbackMessage] = []
+    @State private var localStatus = ""
+
+    private var background: Color { colorScheme == .dark ? .black : Theme.cream }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if !sync.isLoggedIn {
+                    Text("訪客模式不能送意見。先到「帳號與同步」登入，再回來聯絡開發者。")
+                        .font(.subheadline).foregroundStyle(Theme.pink)
+                } else {
+                    TextEditor(text: $draft)
+                        .frame(minHeight: 110)
+                        .padding(8)
+                        .overlay { RoundedRectangle(cornerRadius: 12).stroke(Theme.pink, lineWidth: 1.5) }
+                    Button {
+                        Task { await send() }
+                    } label: { PinkButtonLabel(title: "送出給開發者", systemImage: "paperplane") }
+                        .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if !localStatus.isEmpty {
+                        Text(localStatus).font(.footnote).foregroundStyle(Theme.pink)
+                    }
+                    ForEach(messages) { message in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(message.content).font(.subheadline).foregroundStyle(Theme.pink)
+                            Text(message.status == "replied" ? "開發者已回覆" : "等待回覆")
+                                .font(.caption).foregroundStyle(Theme.muted)
+                            if let reply = message.reply, !reply.isEmpty {
+                                Text("回覆：\(reply)")
+                                    .font(.subheadline).foregroundStyle(Theme.accent)
+                            }
+                        }
+                        .padding()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .overlay { RoundedRectangle(cornerRadius: 12).stroke(Theme.soft, lineWidth: 1) }
+                    }
+                }
+                Color.clear.frame(height: 120)
+            }
+            .padding()
+        }
+        .background(background.ignoresSafeArea())
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .principal) { PageTitle(title: "聯絡開發者") } }
+        .tint(Theme.pink)
+        .task { await load() }
+    }
+
+    private func load() async {
+        guard let userID = sync.session?.userID else { return }
+        do {
+            let data = try await sync.restData(
+                path: "/rest/v1/feedback_messages",
+                query: [
+                    URLQueryItem(name: "user_id", value: "eq.\(userID)"),
+                    URLQueryItem(name: "select", value: "id,content,status,reply,created_at"),
+                    URLQueryItem(name: "order", value: "created_at.desc"),
+                ])
+            messages = (try? JSONDecoder().decode([FeedbackMessage].self, from: data)) ?? []
+        } catch {
+            localStatus = error.localizedDescription
+        }
+    }
+
+    private func send() async {
+        guard let userID = sync.session?.userID else { return }
+        do {
+            _ = try await sync.restData(
+                method: "POST", path: "/rest/v1/feedback_messages",
+                body: ["user_id": userID, "content": draft, "status": "open"])
+            draft = ""
+            localStatus = "已送出，開發者回覆會顯示在這裡。"
+            await load()
+        } catch {
+            localStatus = error.localizedDescription
+        }
+    }
+}
+
+// MARK: - LINE 記錄綁定
+
+struct LineRecordView: View {
+    @ObservedObject private var sync = CloudSyncStore.shared
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var code = ""
+    @State private var bound = false
+    @State private var localStatus = ""
+
+    private var background: Color { colorScheme == .dark ? .black : Theme.cream }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("把 LINE 官方帳號「諾雅方舟」加為好友，傳訊息就能記錄：\n・「午餐 120」進天天記帳\n・「買牛奶」進購物清單\n・傳習慣名稱（例如「喝水」）打卡\n・其他文字進時光手帳\n群組裡預設要 @ 官方帳號才記錄；只有自己的個人群組可設成自動記錄。")
+                    .font(.subheadline).foregroundStyle(Theme.pink)
+                if !sync.isLoggedIn {
+                    Text("先到「帳號與同步」登入，才能綁定 LINE。")
+                        .font(.subheadline).foregroundStyle(Theme.pink)
+                } else if bound {
+                    Label("LINE 已綁定", systemImage: "checkmark.circle")
+                        .font(.headline).foregroundStyle(Theme.accent)
+                } else {
+                    Button {
+                        Task { await makeCode() }
+                    } label: { PinkButtonLabel(title: "產生綁定碼", systemImage: "number") }
+                    if !code.isEmpty {
+                        Text("在 LINE 官方帳號聊天室傳：綁定 \(code)\n綁定碼 10 分鐘內有效。")
+                            .font(.headline).foregroundStyle(Theme.pink)
+                    }
+                }
+                if !localStatus.isEmpty {
+                    Text(localStatus).font(.footnote).foregroundStyle(Theme.pink)
+                }
+                Color.clear.frame(height: 120)
+            }
+            .padding()
+        }
+        .background(background.ignoresSafeArea())
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .principal) { PageTitle(title: "LINE 記錄") } }
+        .tint(Theme.pink)
+        .task { await checkBound() }
+    }
+
+    private func checkBound() async {
+        guard let userID = sync.session?.userID else { return }
+        if let data = try? await sync.restData(
+            path: "/rest/v1/line_bindings",
+            query: [URLQueryItem(name: "user_id", value: "eq.\(userID)"),
+                    URLQueryItem(name: "select", value: "user_id")]),
+           let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+            bound = !rows.isEmpty
+        }
+    }
+
+    private func makeCode() async {
+        guard let userID = sync.session?.userID else { return }
+        let newCode = String(format: "%06d", Int.random(in: 0...999999))
+        let expiry = ISO8601DateFormatter().string(from: Date().addingTimeInterval(600))
+        do {
+            _ = try await sync.restData(
+                method: "POST", path: "/rest/v1/line_link_codes",
+                body: ["code": newCode, "user_id": userID, "expires_at": expiry])
+            code = newCode
+            localStatus = ""
+        } catch {
+            localStatus = error.localizedDescription
         }
     }
 }

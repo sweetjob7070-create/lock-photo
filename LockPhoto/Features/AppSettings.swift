@@ -344,6 +344,8 @@ struct SettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 accountSyncSection
+                feedbackSection
+                lineRecordSection
                 appearanceSection
                 helpSection
                 backupSection
@@ -380,6 +382,32 @@ struct SettingsView: View {
                  : "訪客模式（本機資料）。登入後可多裝置同步。")
                 .font(.footnote)
                 .foregroundStyle(Theme.pink)
+        }
+    }
+
+    private var feedbackSection: some View {
+        sectionCard {
+            NavigationLink {
+                FeedbackView()
+            } label: {
+                settingsRow(title: "聯絡開發者", systemImage: "envelope")
+            }
+            .buttonStyle(.plain)
+            Text("意見箱：登入後可送訊息並看回覆。")
+                .font(.footnote).foregroundStyle(Theme.pink)
+        }
+    }
+
+    private var lineRecordSection: some View {
+        sectionCard {
+            NavigationLink {
+                LineRecordView()
+            } label: {
+                settingsRow(title: "LINE 記錄", systemImage: "message")
+            }
+            .buttonStyle(.plain)
+            Text("在 LINE 官方帳號傳訊息記錄記帳、購物、打卡。")
+                .font(.footnote).foregroundStyle(Theme.pink)
         }
     }
 
