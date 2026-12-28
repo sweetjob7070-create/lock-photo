@@ -13,13 +13,14 @@ enum CloudConfig {
 }
 
 // 登入方式：信箱驗證碼 + Apple + Google + LINE，全部可綁同一帳號。
-// Google/LINE 的 provider 還沒在 Supabase 後台設定完成（Google client 註冊中、
-// LINE channel secret 之後走安全頁面填入後台），設定好把旗標改 true 即可，
+// Google provider 已在 Supabase 後台啟用、manual linking 已開。
+// LINE channel secret 之後走安全頁面填入後台，設定好把旗標改 true 即可，
 // 程式流程已完成。secret 一律只放 Supabase 後台，絕不進 App。
 enum AuthConfig {
-    static let googleClientID = ""        // 之後提供，僅供紀錄；實際設定在 Supabase 後台
+    static let googleClientID = "791124882823-oj90jrti2lhn7kvmvrbb0146q980jcvq.apps.googleusercontent.com"
+    static let googleWebClientID = "791124882823-juhu9p5eibl4gobtdris959tk1u5agp3.apps.googleusercontent.com"
     static let lineChannelID = "2013471664"
-    static let googleProviderConfigured = false
+    static let googleProviderConfigured = true
     static let lineProviderConfigured = false
     static let lineProviderSlug = "custom:line"
 }
