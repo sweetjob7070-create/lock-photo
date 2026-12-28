@@ -848,7 +848,7 @@ struct FeedbackMessage: Identifiable, Decodable {
     let created_at: String
 }
 
-struct FeedbackView: View {
+struct ContactDeveloperView: View {
     @ObservedObject private var sync = CloudSyncStore.shared
     @Environment(\.colorScheme) private var colorScheme
     @State private var draft = ""

@@ -388,7 +388,7 @@ struct SettingsView: View {
     private var feedbackSection: some View {
         sectionCard {
             NavigationLink {
-                FeedbackView()
+                ContactDeveloperView()
             } label: {
                 settingsRow(title: "聯絡開發者", systemImage: "envelope")
             }
