@@ -912,6 +912,7 @@ struct LockPINSetupView: View {
     let feature: LockableFeature
     @ObservedObject var store: LockSettingsStore
     var showsSameAsOtherChoice: Bool
+    var setsSharedPIN: Bool
     let onComplete: () -> Void
 
     private enum Step {
@@ -931,12 +932,14 @@ struct LockPINSetupView: View {
     init(feature: LockableFeature,
          store: LockSettingsStore = .shared,
          showsSameAsOtherChoice: Bool = true,
+         setsSharedPIN: Bool = false,
          onComplete: @escaping () -> Void) {
         self.feature = feature
         _store = ObservedObject(wrappedValue: store)
         self.showsSameAsOtherChoice = showsSameAsOtherChoice
+        self.setsSharedPIN = setsSharedPIN
         self.onComplete = onComplete
-        let needsChoice = showsSameAsOtherChoice
+        let needsChoice = showsSameAsOtherChoice && !setsSharedPIN
             && store.hasOtherPIN(excluding: feature)
         _step = State(initialValue: needsChoice ? .chooseSource : .enterNew)
     }
@@ -950,7 +953,7 @@ struct LockPINSetupView: View {
                         .font(.system(size: 44))
                         .foregroundStyle(Theme.pink)
 
-                    Text("設定\(feature.displayName)密碼")
+                    Text(setsSharedPIN ? "設定統一密碼" : "設定\(feature.displayName)密碼")
                         .font(.subheadline.bold())
                         .foregroundStyle(Theme.pink)
 
@@ -1165,7 +1168,11 @@ struct LockPINSetupView: View {
             return
         }
         do {
-            if showsSameAsOtherChoice
+            if setsSharedPIN {
+                try store.setSharedPIN(pin)
+                store.pinMode = .shared
+                store.markAllLegacyPINsSuperseded(except: nil)
+            } else if showsSameAsOtherChoice
                 && store.pinMode == .shared
                 && store.hasOtherPIN(excluding: feature) {
                 // 自己重設:先保留其他功能的密碼,切成各自密碼再存自己的。
@@ -1175,9 +1182,11 @@ struct LockPINSetupView: View {
                 try store.setPIN(pin, for: feature)
             }
             // 明確設定/更換了新 PIN:舊 PIN 停用,不再兩組都能解鎖。
-            store.markLegacyPINSuperseded(for: feature)
-            store.setLockEnabled(true, for: feature)
-            store.markSessionUnlocked(feature)
+            if !setsSharedPIN {
+                store.markLegacyPINSuperseded(for: feature)
+                store.setLockEnabled(true, for: feature)
+                store.markSessionUnlocked(feature)
+            }
             pin = ""
             confirmPIN = ""
             message = ""
@@ -1347,11 +1356,13 @@ struct LockSettingsView: View {
     @State private var setupFeature: LockableFeature?
     @State private var changeFeature: LockableFeature?
     @State private var disableFeature: LockableFeature?
+    @State private var deleteFeature: LockableFeature?
     @State private var pendingSharedSources: [LockableFeature] = []
     @State private var pendingMode: LockPINMode?
     @State private var modeVerifyFeature: LockableFeature?
     @State private var modeChangeVerified = false
     @State private var showSharedSourcePicker = false
+    @State private var showNewSharedPIN = false
     @State private var message = ""
 
     init(store: LockSettingsStore = .shared) {
@@ -1375,6 +1386,14 @@ struct LockSettingsView: View {
                     .font(.footnote)
                     .foregroundStyle(Theme.pink)
                     .listRowBackground(Theme.cream)
+
+                if store.pinMode == .shared,
+                   let first = LockableFeature.allCases.first(where: { store.hasPIN(for: $0) }) {
+                    Button("換統一密碼") { changeFeature = first }
+                        .font(.footnote.bold())
+                        .foregroundStyle(Theme.pink)
+                        .listRowBackground(Theme.cream)
+                }
             } header: {
                 Text("密碼方式").foregroundStyle(Theme.pink)
             }
@@ -1425,6 +1444,7 @@ struct LockSettingsView: View {
             isPresented: $showSharedSourcePicker,
             titleVisibility: .visible
         ) {
+            Button("設定新密碼") { showNewSharedPIN = true }
             ForEach(pendingSharedSources) { source in
                 Button("用\(source.displayName)的密碼") {
                     if store.useSharedPIN(from: source) {
@@ -1439,6 +1459,25 @@ struct LockSettingsView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("改成統一密碼後，其他功能原本的密碼就不能用了。")
+        }
+        .sheet(isPresented: $showNewSharedPIN) {
+            NavigationStack {
+                LockPINSetupView(
+                    feature: pendingSharedSources.first ?? .diary,
+                    store: store,
+                    showsSameAsOtherChoice: false,
+                    setsSharedPIN: true
+                ) {
+                    showNewSharedPIN = false
+                    message = "已改成統一密碼，全部功能都用新密碼"
+                }
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { showNewSharedPIN = false }
+                            .foregroundStyle(Theme.pink)
+                    }
+                }
+            }
         }
         .sheet(item: $setupFeature) { feature in
             NavigationStack {
@@ -1501,6 +1540,28 @@ struct LockSettingsView: View {
                 }
             }
         }
+        .sheet(item: $deleteFeature) { feature in
+            NavigationStack {
+                LockVerifyView(
+                    feature: feature,
+                    store: store,
+                    title: "刪除\(feature.displayName)密碼前，先驗證密碼",
+                    onVerified: {
+                        store.removePerFeaturePIN(feature)
+                        store.setLockEnabled(false, for: feature)
+                        deleteFeature = nil
+                        message = "已刪除\(feature.displayName)的密碼"
+                    },
+                    onCancel: { deleteFeature = nil }
+                )
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { deleteFeature = nil }
+                            .foregroundStyle(Theme.pink)
+                    }
+                }
+            }
+        }
         .sheet(item: $disableFeature) { feature in
             NavigationStack {
                 LockVerifyView(
@@ -1536,6 +1597,7 @@ struct LockSettingsView: View {
                     .font(.footnote)
                     .foregroundStyle(Theme.pink)
                 Spacer()
+                if !(store.pinMode == .shared && store.hasPIN(for: feature)) {
                 Button(store.hasPIN(for: feature) ? "換密碼" : "設定密碼") {
                     if store.hasPIN(for: feature) {
                         changeFeature = feature
@@ -1545,6 +1607,13 @@ struct LockSettingsView: View {
                 }
                 .font(.footnote.bold())
                 .foregroundStyle(Theme.pink)
+
+                if store.pinMode == .perFeature && store.hasPIN(for: feature) {
+                    Button("刪除密碼") { deleteFeature = feature }
+                        .font(.footnote.bold())
+                        .foregroundStyle(Theme.nosePink)
+                }
+                }
             }
         }
     }

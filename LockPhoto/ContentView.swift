@@ -154,8 +154,26 @@ extension View {
 struct ContentView: View {
     @ObservedObject private var homeConfig = HomeConfigStore.shared
     @State private var showFirstLaunch = false
+    @State private var selectedTab = 0
 
     var body: some View {
+        TabView(selection: $selectedTab) {
+            homeView
+                .tabItem { Label("主頁", systemImage: "house.fill") }
+                .tag(0)
+            ForEach(Array(homeConfig.shortcutFeatures.enumerated()), id: \.offset) { index, feature in
+                NavigationStack { destination(for: feature) }
+                    .tabItem { Label(feature.title, systemImage: feature.systemImage) }
+                    .tag(index + 1)
+            }
+            NavigationStack { SettingsView() }
+                .tabItem { Label("設定", systemImage: "gearshape.fill") }
+                .tag(4)
+        }
+        .tint(Theme.pink)
+    }
+
+    private var homeView: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 24) {
@@ -163,11 +181,16 @@ struct ContentView: View {
                         NavigationLink { HabitView() } label: { HomeHabitCardView() }
                             .buttonStyle(.plain)
                     }
-                    ForEach(homeConfig.visibleFeatures.filter { $0 != .habit }) { feature in
-                        NavigationLink {
-                            destination(for: feature)
-                        } label: {
-                            PinkButtonLabel(title: feature.title, systemImage: feature.systemImage)
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 12),
+                                        GridItem(.flexible(), spacing: 12)],
+                              spacing: 12) {
+                        ForEach(homeConfig.visibleFeatures.filter { $0 != .habit }) { feature in
+                            NavigationLink {
+                                destination(for: feature)
+                            } label: {
+                                HomeFeatureCardView(feature: feature)
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                     // 意見箱、訂閱與支持目前隱藏:需要註冊/伺服器/金流,
@@ -228,6 +251,143 @@ struct ContentView: View {
         case .carrier: CarrierView()
         case .album: AlbumOrganizerView()
         case .settings: SettingsView()
+        }
+    }
+}
+
+
+// MARK: - 每個功能專屬主頁小卡
+
+/// 每張卡顯示該功能現在的狀態,點卡進功能。
+/// 經期與結餘是私人資訊:只有使用者在編輯首頁打開小卡開關才顯示數字,
+/// 不然只顯示一般說明。今日片段只顯示今天寫了沒,不顯示內容。
+struct HomeFeatureCardView: View {
+    let feature: HomeFeature
+    @ObservedObject private var homeConfig = HomeConfigStore.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: feature.systemImage)
+                    .foregroundStyle(accentColor)
+                Text(feature.title)
+                    .font(.subheadline.bold())
+                    .foregroundStyle(Theme.pink)
+                    .lineLimit(1)
+            }
+            ForEach(summaryLines, id: \.self) { line in
+                Text(line)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.muted)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, minHeight: 92, alignment: .topLeading)
+        .padding(14)
+        .background(Theme.card)
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16)
+                .stroke(Theme.soft, lineWidth: 1)
+        }
+    }
+
+    private var accentColor: Color {
+        switch feature {
+        case .period: return Theme.nosePink
+        case .diary, .carrier: return Theme.blueEye
+        case .inventory: return Theme.yellowEye
+        default: return Theme.pink
+        }
+    }
+
+    private func decode<T: Decodable>(_ type: T.Type, key: String) -> T? {
+        guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
+    }
+
+    private var summaryLines: [String] {
+        let calendar = Calendar.current
+        switch feature {
+        case .habit:
+            return ["每天打卡，慢慢養成"]
+        case .period:
+            guard homeConfig.showPeriodCardOnHome else {
+                return ["經期紀錄與預測"]
+            }
+            let records = decode([PeriodRecord].self, key: "noah.period.v1") ?? []
+            guard let last = records.map(\.startDate).max() else {
+                return ["還沒有紀錄"]
+            }
+            let starts = records.map(\.startDate).sorted()
+            var cycle = 28
+            if starts.count >= 2 {
+                let gaps = zip(starts.dropFirst(), starts).map {
+                    calendar.dateComponents([.day], from: $1, to: $0).day ?? 28
+                }.filter { $0 > 0 }
+                if !gaps.isEmpty {
+                    cycle = Int((Double(gaps.reduce(0, +)) / Double(gaps.count)).rounded())
+                }
+            }
+            let next = calendar.date(byAdding: .day, value: cycle, to: last) ?? last
+            let days = calendar.dateComponents(
+                [.day], from: calendar.startOfDay(for: Date()),
+                to: calendar.startOfDay(for: next)).day ?? 0
+            if days > 0 { return ["預計 \(days) 天後來"] }
+            if days == 0 { return ["預計今天來"] }
+            return ["已晚 \(abs(days)) 天"]
+        case .notes:
+            let notes = decode([NoteItem].self, key: "noah.notes.v1") ?? []
+            return notes.isEmpty ? ["記事、提醒與行事曆"]
+                : ["共 \(notes.count) 篇記事"]
+        case .diary:
+            switch SecureStore.loadEncryptedOrLegacyPlaintext(
+                forKey: "noah.diary.v1",
+                isValidPlaintext: {
+                    (try? JSONDecoder().decode([DiaryEntry].self, from: $0)) != nil
+                }) {
+            case .loaded(let data), .migratedPlaintext(let data):
+                let entries = (try? JSONDecoder().decode([DiaryEntry].self, from: data)) ?? []
+                let wroteToday = entries.contains {
+                    calendar.isDateInToday($0.date)
+                        && (!$0.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            || !$0.imageFiles.isEmpty)
+                }
+                return [wroteToday ? "今天已寫" : "今天還沒寫"]
+            case .undecryptable, .missing:
+                return ["每天一頁，照片和文字"]
+            }
+        case .expense:
+            let items = decode([ExpenseItem].self, key: "noah.expenses.v1") ?? []
+            let monthItems = items.filter {
+                calendar.isDate($0.date, equalTo: Date(), toGranularity: .month)
+            }
+            guard homeConfig.showBalanceCardOnHome else {
+                return ["本月記了 \(monthItems.count) 筆"]
+            }
+            let balance = monthItems.reduce(0.0) {
+                $0 + ($1.isIncome ? $1.amount : -$1.amount)
+            }
+            return ["本月結餘 NT$ \(Int(balance.rounded()))"]
+        case .shopping:
+            let items = decode([ShoppingItem].self, key: "noah.shopping.v1") ?? []
+            let pending = items.filter { !$0.isBought }
+            if pending.isEmpty { return ["都買完了"] }
+            return ["還有 \(pending.count) 樣沒買",
+                    pending.prefix(2).map(\.name).joined(separator: "、")]
+        case .inventory:
+            let items = decode([InventoryItem].self, key: "noah.inventory.v1") ?? []
+            let low = items.filter { $0.quantity <= $0.lowThreshold }
+            if low.isEmpty { return ["庫存都夠"] }
+            return ["\(low.count) 樣快沒了",
+                    low.prefix(2).map(\.name).joined(separator: "、")]
+        case .carrier:
+            return [SharedStore.loadImage() == nil ? "還沒設定圖片" : "鎖屏顯示已設定"]
+        case .album:
+            return ["找重複、截圖、大檔案"]
+        case .settings:
+            return ["首頁、鎖定、備份"]
         }
     }
 }

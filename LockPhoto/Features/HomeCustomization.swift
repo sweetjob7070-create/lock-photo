@@ -102,6 +102,8 @@ struct HomeConfig: Codable, Equatable {
     var showPeriodCardOnHome: Bool = false
     /// 敏感小卡：記帳結餘放首頁。預設關閉，需使用者主動 opt-in
     var showBalanceCardOnHome: Bool = false
+    /// 底下快捷列中間三個 (左主頁、右設定固定),使用者自己設定
+    var shortcutFeatures: [HomeFeature] = [.habit, .carrier, .expense]
 
     /// 首頁實際要顯示的功能 (已排序、已濾掉隱藏)
     var visibleFeatures: [HomeFeature] {
@@ -121,6 +123,18 @@ struct HomeConfig: Codable, Equatable {
             orderedFeatures.append(feature)
         }
         hiddenFeatures = hiddenFeatures.filter { $0.canHide }
+        // 快捷列固定三個、不重複、不能放設定 (右邊固定是設定)
+        var seenShortcuts = Set<HomeFeature>()
+        shortcutFeatures = shortcutFeatures.filter {
+            $0 != .settings && seenShortcuts.insert($0).inserted
+        }
+        for feature in HomeFeature.defaultOrder
+        where shortcutFeatures.count < 3 && feature != .settings
+            && !seenShortcuts.contains(feature) {
+            shortcutFeatures.append(feature)
+            seenShortcuts.insert(feature)
+        }
+        shortcutFeatures = Array(shortcutFeatures.prefix(3))
     }
 }
 
@@ -161,6 +175,7 @@ final class HomeConfigStore: ObservableObject {
     /// 第一次打開 App、還沒挑選過功能時為 true，首頁應先呈現 FirstLaunchPickerView
     var needsFirstLaunchPicker: Bool { !config.hasCompletedFirstLaunch }
 
+    var shortcutFeatures: [HomeFeature] { config.shortcutFeatures }
     var showPeriodCardOnHome: Bool { config.showPeriodCardOnHome }
     var showBalanceCardOnHome: Bool { config.showBalanceCardOnHome }
 
@@ -200,6 +215,18 @@ final class HomeConfigStore: ObservableObject {
     func resetOrderAndVisibility() {
         config.orderedFeatures = HomeFeature.defaultOrder
         config.hiddenFeatures = []
+    }
+
+    /// 設定底下快捷列第 index 個 (0-2)。選到已在別格的功能就兩格交換。
+    func setShortcut(_ feature: HomeFeature, at index: Int) {
+        guard feature != .settings,
+              config.shortcutFeatures.indices.contains(index) else { return }
+        if let existing = config.shortcutFeatures.firstIndex(of: feature),
+           existing != index {
+            config.shortcutFeatures.swapAt(existing, index)
+        } else {
+            config.shortcutFeatures[index] = feature
+        }
     }
 
     func setShowPeriodCardOnHome(_ show: Bool) {
@@ -384,6 +411,25 @@ struct HomeEditView: View {
             }
 
             Section {
+                ForEach(0..<3, id: \.self) { index in
+                    Picker("快捷 \(index + 1)", selection: shortcutBinding(index)) {
+                        ForEach(HomeFeature.allCases.filter { $0 != .settings }) { feature in
+                            Label(feature.title, systemImage: feature.systemImage)
+                                .tag(feature)
+                        }
+                    }
+                    .foregroundStyle(Theme.pink)
+                    .listRowBackground(Theme.cream)
+                }
+            } header: {
+                Text("底下快捷列")
+                    .foregroundStyle(Theme.pink)
+            } footer: {
+                Text("最左邊固定是主頁，最右邊固定是設定，中間三個在這裡自己選。")
+                    .foregroundStyle(Theme.pink.opacity(0.75))
+            }
+
+            Section {
                 Toggle(isOn: periodCardBinding) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("在首頁顯示經期小卡")
@@ -439,6 +485,13 @@ struct HomeEditView: View {
         Binding(
             get: { store.isVisible(feature) },
             set: { store.setVisible(feature, $0) }
+        )
+    }
+
+    private func shortcutBinding(_ index: Int) -> Binding<HomeFeature> {
+        Binding(
+            get: { store.shortcutFeatures[index] },
+            set: { store.setShortcut($0, at: index) }
         )
     }
 
