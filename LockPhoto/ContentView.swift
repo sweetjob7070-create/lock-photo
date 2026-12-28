@@ -337,8 +337,10 @@ struct ContentView: View {
                 .font(.title3)
                 .frame(width: 46, height: 46)
                 .background(
+                    // 放大鏡只放大圓圈底,圖標本身保持原大小
                     Circle().fill(highlighted
                                   ? Theme.pink : Theme.soft.opacity(0.55))
+                        .scaleEffect(scale)
                 )
                 .foregroundStyle(highlighted ? Theme.onPink : Theme.muted)
             Text(title)
@@ -347,7 +349,6 @@ struct ContentView: View {
                 .minimumScaleFactor(0.7)
                 .foregroundStyle(selectedTab == tag ? Theme.pink : Theme.muted)
         }
-        .scaleEffect(scale)
         .offset(y: lift)
         .contentShape(Rectangle())
         .accessibilityLabel(title)
