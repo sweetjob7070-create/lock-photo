@@ -6,6 +6,7 @@ import WidgetKit
 struct LockPhotoWidgetBundle: WidgetBundle {
     var body: some Widget {
         LockImageWidget()
+        NoahCalendarWidget()
         LockImageLiveActivity()
     }
 }
@@ -29,7 +30,8 @@ struct LockImageProvider: TimelineProvider {
     func getTimeline(in context: Context, completion: @escaping (Timeline<LockImageEntry>) -> Void) {
         let entry = LockImageEntry(date: Date(), image: SharedStore.loadImage())
         // The app reloads timelines whenever the image changes.
-        completion(Timeline(entries: [entry], policy: .never))
+        completion(Timeline(entries: [entry],
+                            policy: .after(Date().addingTimeInterval(3600))))
     }
 }
 
@@ -43,7 +45,7 @@ struct LockImageWidgetView: View {
                     .resizable()
                     .scaledToFit()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(8)
+                    .padding(4)
                     .background(Color.white)
                     .clipShape(RoundedRectangle(cornerRadius: 14))
             } else {
@@ -119,5 +121,115 @@ struct LockImageLiveActivity: Widget {
             }
             .keylineTint(.clear)
         }
+    }
+}
+
+
+// MARK: - 主頁浮動日曆小工具
+
+struct NoahCalendarEntry: TimelineEntry {
+    let date: Date
+}
+
+struct NoahCalendarProvider: TimelineProvider {
+    func placeholder(in context: Context) -> NoahCalendarEntry {
+        NoahCalendarEntry(date: Date())
+    }
+
+    func getSnapshot(in context: Context,
+                     completion: @escaping (NoahCalendarEntry) -> Void) {
+        completion(NoahCalendarEntry(date: Date()))
+    }
+
+    func getTimeline(in context: Context,
+                     completion: @escaping (Timeline<NoahCalendarEntry>) -> Void) {
+        let now = Date()
+        let calendar = Calendar.current
+        let tomorrow = calendar.startOfDay(
+            for: calendar.date(byAdding: .day, value: 1, to: now) ?? now)
+        completion(Timeline(entries: [NoahCalendarEntry(date: now)],
+                            policy: .after(tomorrow)))
+    }
+}
+
+struct NoahCalendarWidgetView: View {
+    var entry: NoahCalendarEntry
+    @Environment(\.widgetFamily) private var family
+
+    private let cream = Color(red: 0.984, green: 0.965, blue: 0.933)
+    private let brown = Color(red: 0.478, green: 0.337, blue: 0.243)
+    private let muted = Color(red: 0.604, green: 0.498, blue: 0.427)
+
+    var body: some View {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: entry.date)
+        let monthStart = calendar.date(
+            from: calendar.dateComponents([.year, .month], from: today)) ?? today
+        let daysInMonth = calendar.range(of: .day, in: .month, for: today)?.count ?? 30
+        // 週一第一天:weekday 1=週日,換算成週一起算的偏移
+        let firstWeekday = calendar.component(.weekday, from: monthStart)
+        let leadingBlanks = (firstWeekday + 5) % 7
+        let cells = leadingBlanks + daysInMonth
+        let rows = (cells + 6) / 7
+
+        VStack(alignment: .leading, spacing: family == .systemSmall ? 4 : 6) {
+            HStack {
+                Text(monthStart, format: .dateTime.year().month())
+                    .font(.subheadline.bold())
+                    .foregroundStyle(brown)
+                Spacer()
+                if family != .systemSmall {
+                    Text(entry.date, format: .dateTime.month().day().weekday())
+                        .font(.caption)
+                        .foregroundStyle(muted)
+                }
+            }
+            HStack(spacing: 0) {
+                ForEach(["一", "二", "三", "四", "五", "六", "日"], id: \.self) { day in
+                    Text(day)
+                        .font(.caption2)
+                        .foregroundStyle(muted)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            ForEach(0..<rows, id: \.self) { row in
+                HStack(spacing: 0) {
+                    ForEach(0..<7, id: \.self) { column in
+                        let dayNumber = row * 7 + column - leadingBlanks + 1
+                        if dayNumber >= 1 && dayNumber <= daysInMonth {
+                            let isToday = dayNumber == calendar.component(.day, from: today)
+                            Text("\(dayNumber)")
+                                .font(.caption)
+                                .foregroundStyle(isToday ? cream : brown)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 2)
+                                .background(isToday ? brown : Color.clear)
+                                .clipShape(Circle())
+                        } else {
+                            Text(" ")
+                                .font(.caption)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 2)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(family == .systemSmall ? 10 : 14)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .containerBackground(cream, for: .widget)
+    }
+}
+
+struct NoahCalendarWidget: Widget {
+    let kind = "NoahCalendarWidget"
+
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: NoahCalendarProvider()) { entry in
+            NoahCalendarWidgetView(entry: entry)
+        }
+        .configurationDisplayName("諾雅方舟日曆")
+        .description("浮動日曆，週一第一天，今天有標記。")
+        .supportedFamilies([.systemSmall, .systemMedium])
     }
 }
