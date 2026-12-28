@@ -329,26 +329,28 @@ struct ContentView: View {
             }
             return selectedTab == tag ? 1.12 : 1.0
         }()
-        let lift = -10 * (scale - 1) / 0.45
+        let lift = -4 * (scale - 1) / 0.45
         let highlighted = selectedTab == tag
             || (dragX.map { Int($0 / slotWidth) } == index)
-        return VStack(spacing: 2) {
-            Image(systemName: systemImage)
-                .font(.title3)
-                .frame(width: 46, height: 46)
-                .background(
-                    // 放大鏡只放大圓圈底,圖標本身保持原大小
-                    Circle().fill(highlighted
-                                  ? Theme.pink : Theme.soft.opacity(0.55))
-                        .scaleEffect(scale)
-                )
-                .foregroundStyle(highlighted ? Theme.onPink : Theme.muted)
-            Text(title)
-                .font(.caption2)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .foregroundStyle(selectedTab == tag ? Theme.pink : Theme.muted)
+        // 選中格淺奶茶橢圓底襯托圖標與標籤;滑動放大只放大橢圓底,
+        // 圖標與標籤保持原大小,跟手放大、放開切換不變。
+        return ZStack {
+            Capsule()
+                .fill(highlighted ? Theme.soft : Color.clear)
+                .frame(width: min(slotWidth - 8, 64), height: 58)
+                .scaleEffect(scale)
+            VStack(spacing: 2) {
+                Image(systemName: systemImage)
+                    .font(.title3)
+                    .frame(height: 26)
+                Text(title)
+                    .font(.caption2)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            .foregroundStyle(highlighted ? Theme.pink : Theme.muted)
         }
+        .frame(height: 64)
         .offset(y: lift)
         .contentShape(Rectangle())
         .accessibilityLabel(title)
