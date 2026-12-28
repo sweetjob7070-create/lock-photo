@@ -522,12 +522,13 @@ struct HomeFeatureCardView: View {
                     .foregroundStyle(Theme.muted)
                     .lineLimit(1)
             }
-            Spacer(minLength: 0)
         }
+        // 高度依內容:圖標+標題一行、說明一到兩行、上下 padding 16,
+        // 大卡約 96-110pt、小卡約 88-100pt,不留大量空白。
         .frame(maxWidth: .infinity,
-               minHeight: homeConfig.cardLayout(for: feature).size == .large ? 110 : 92,
+               minHeight: homeConfig.cardLayout(for: feature).size == .large ? 68 : 60,
                alignment: .topLeading)
-        .padding(14)
+        .padding(16)
         .background(homeConfig.cardLayout(for: feature).style == .brownFrame
                     ? Theme.cream : Theme.card)
         .clipShape(RoundedRectangle(cornerRadius: 16))
