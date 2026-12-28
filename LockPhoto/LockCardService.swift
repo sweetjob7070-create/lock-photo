@@ -18,7 +18,7 @@ enum LockCardService {
     /// the Lock Screen card remains for up to four hours. This is the closest
     /// Apple allows to a Lock-Screen-only large card.
     @MainActor
-    static func startLockScreenOnlyCard() async throws {
+    static func startLockScreenOnlyCard(dismissAfter: Date? = nil) async throws {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {
             throw LockCardError.liveActivitiesDisabled
         }
@@ -42,7 +42,18 @@ enum LockCardService {
         try? await Task.sleep(nanoseconds: 250_000_000)
         await activity.end(
             content,
-            dismissalPolicy: .after(Date().addingTimeInterval(4 * 60 * 60))
+            dismissalPolicy: .after(dismissAfter ?? Date().addingTimeInterval(4 * 60 * 60))
         )
+    }
+}
+
+extension LockCardService {
+    /// 鎖屏卡是否還在:已結束但未到消失時間的 activity 仍列在 activities 裡,
+    /// 狀態 ended;被系統清掉或使用者滑掉後是 dismissed 或不在清單。
+    @MainActor
+    static var hasVisibleCard: Bool {
+        Activity<LockImageAttributes>.activities.contains {
+            $0.activityState == .active || $0.activityState == .ended
+        }
     }
 }

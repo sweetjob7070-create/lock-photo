@@ -24,6 +24,7 @@ struct RootView: View {
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
                         CloudSyncStore.shared.start()
+                        Task { await CarrierNotificationScheduler.restoreCardAfterUpdateIfNeeded() }
                         WidgetSummaryWriter.refresh(force: true)
                     }
                 }

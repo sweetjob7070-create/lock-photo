@@ -204,11 +204,31 @@ enum CarrierNotificationScheduler {
         return expiry.addingTimeInterval(-TimeInterval(settings.notificationLeadMinutes * 60))
     }
 
-    // 重新放卡並重新計時。點通知、按「重新顯示」按鈕、設定頁按鈕都走這裡。
+    // 重新放卡並重新計時。點通知、按「重新顯示」按鈕、載具頁按鈕都走這裡。
     @MainActor
     static func refreshCardNow() async throws {
         try await LockCardService.startLockScreenOnlyCard()
         recordCardStarted()
+    }
+
+    private static let lastSeenBuildKey = "noah.carrier.lastSeenBuild"
+
+    /// 覆蓋安裝更新 App 時,系統可能結束 Live Activity,鎖屏卡消失但計時還在。
+    /// App 回前景時檢查:版本變了、還在 4 小時內、且目前沒有可見的卡,
+    /// 就自動重新放卡,消失時間沿用原本的,計時不重置。
+    /// 同版本不自動恢復,避免使用者自己滑掉卡後開 App 又被放回來。
+    @MainActor
+    static func restoreCardAfterUpdateIfNeeded() async {
+        let defaults = UserDefaults.standard
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+        let lastSeen = defaults.string(forKey: lastSeenBuildKey)
+        defaults.set(build, forKey: lastSeenBuildKey)
+        guard let lastSeen, lastSeen != build,
+              let lastStart = lastStartDate() else { return }
+        let expiry = lastStart.addingTimeInterval(cardLifetime)
+        guard Date() < expiry, !LockCardService.hasVisibleCard,
+              SharedStore.loadImage() != nil else { return }
+        try? await LockCardService.startLockScreenOnlyCard(dismissAfter: expiry)
     }
 }
 
