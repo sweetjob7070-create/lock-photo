@@ -6731,7 +6731,6 @@ struct CarrierView: View {
             VStack(alignment: .leading, spacing: 24) {
                 previewSection
                 CarrierCountdownView()
-                chooseSection
                 timerReminderSection
                 lockCardSection
 
@@ -6759,23 +6758,29 @@ struct CarrierView: View {
                 .font(.subheadline.bold())
                 .foregroundStyle(Theme.pink)
 
-            if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: .infinity, maxHeight: 220)
-                    .background(Color.white)
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
-            } else {
-                VStack(spacing: 10) {
-                    Image(systemName: "photo.on.rectangle.angled")
-                        .font(.system(size: 44))
-                        .foregroundStyle(Theme.pink)
-                    Text("尚未選擇圖片")
-                        .foregroundStyle(Theme.pink)
+            // 點預覽圖片本身開啟照片選擇,不另設按鈕
+            PhotosPicker(selection: $selectedItem, matching: .images) {
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: 220)
+                        .background(Color.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 16))
+                } else {
+                    VStack(spacing: 10) {
+                        Image(systemName: "photo.on.rectangle.angled")
+                            .font(.system(size: 44))
+                            .foregroundStyle(Theme.pink)
+                        Text("尚未選擇圖片，點這裡從照片選擇")
+                            .foregroundStyle(Theme.pink)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 160)
+                    .contentShape(Rectangle())
                 }
-                .frame(maxWidth: .infinity, minHeight: 160)
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("從照片選擇圖片")
         }
         .padding()
         .background(Theme.cream)
@@ -6783,12 +6788,6 @@ struct CarrierView: View {
         .overlay {
             RoundedRectangle(cornerRadius: 16)
                 .stroke(Theme.pink, lineWidth: 1.5)
-        }
-    }
-
-    private var chooseSection: some View {
-        PhotosPicker(selection: $selectedItem, matching: .images) {
-            PinkButtonLabel(title: "從照片選擇圖片", systemImage: "photo.badge.plus")
         }
     }
 
