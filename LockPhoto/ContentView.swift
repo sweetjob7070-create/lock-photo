@@ -139,13 +139,12 @@ extension View {
         }
     }
 
-    /// 底下快捷列浮在內容上,每頁底部留出它的高度,
-    /// 最後一個按鈕/選項才能捲到快捷列上方並可點。
-    /// 透明區不攔截點擊。
+    /// 快捷列改為佔版面空間(VStack),內容區在快捷列上方結束,
+    /// 不會被蓋住;這裡只留一點呼吸空間。
     func shortcutBarClearance() -> some View {
         self.safeAreaInset(edge: .bottom, spacing: 0) {
             Color.clear
-                .frame(height: 104)
+                .frame(height: 16)
                 .allowsHitTesting(false)
         }
     }
@@ -168,6 +167,7 @@ struct ContentView: View {
     @State private var selectedTab = 0
 
     var body: some View {
+        VStack(spacing: 0) {
         TabView(selection: $selectedTab) {
             homeView
                 .shortcutBarClearance()
@@ -185,7 +185,9 @@ struct ContentView: View {
                 .toolbar(.hidden, for: .tabBar)
         }
         .tint(Theme.pink)
-        .safeAreaInset(edge: .bottom) { shortcutBar }
+        shortcutBar
+        }
+        .background(Theme.cream.ignoresSafeArea())
         .onAppear { WidgetSummaryWriter.refresh(force: true) }
         .onReceive(NotificationCenter.default.publisher(
             for: UserDefaults.didChangeNotification)) { _ in
@@ -195,7 +197,10 @@ struct ContentView: View {
 
     /// 底下快捷列:圓形按鈕,左右滑動時手指下放大(放大鏡效果),
     /// 放開切換到那格。最左主頁、最右設定固定,中間三個長按可更改。
-    @State private var dragIndex: Int? = nil
+    @State private var dragX: CGFloat? = nil
+    @State private var pressStart: (date: Date, x: CGFloat, index: Int)? = nil
+    @State private var longPressWork: DispatchWorkItem? = nil
+    @State private var menuIndex: Int? = nil
 
     /// 五格排法:主頁在最左 = 主頁、快捷1、快捷2、快捷3、設定
     /// 主頁在中間 = 快捷1、快捷2、主頁、快捷3、設定 (設定永遠最右)
@@ -221,43 +226,53 @@ struct ContentView: View {
             HStack(spacing: 0) {
                 ForEach(Array(shortcutItems.enumerated()), id: \.offset) { index, item in
                     shortcutButton(title: item.title, systemImage: item.systemImage,
-                                   tag: item.tag, index: index)
+                                   tag: item.tag, index: index, slotWidth: slot)
                         .frame(width: slot)
-                        .contextMenu {
-                            if let shortcutIndex = item.shortcutIndex {
-                                ForEach(HomeFeature.allCases.filter { $0 != .settings }) { option in
-                                    Button {
-                                        homeConfig.setShortcut(option, at: shortcutIndex)
-                                    } label: {
-                                        Label(option.title, systemImage: option.systemImage)
-                                    }
-                                }
-                            } else if item.tag == 0 {
-                                Button {
-                                    homeConfig.setHomeShortcutCentered(
-                                        !homeConfig.homeShortcutCentered)
-                                } label: {
-                                    Label(homeConfig.homeShortcutCentered
-                                          ? "主頁移到最左邊" : "主頁移到中間",
-                                          systemImage: "arrow.left.arrow.right")
-                                }
-                            }
-                        }
                 }
             }
+            .contentShape(Rectangle())
             .gesture(
-                DragGesture(minimumDistance: 12)
+                DragGesture(minimumDistance: 0)
                     .onChanged { value in
-                        let idx = Int(value.location.x / slot)
-                        dragIndex = min(max(idx, 0), shortcutItems.count - 1)
+                        let x = min(max(value.location.x, 0), geo.size.width - 1)
+                        if pressStart == nil {
+                            let idx = min(max(Int(x / slot), 0),
+                                          shortcutItems.count - 1)
+                            pressStart = (Date(), x, idx)
+                            // 靜止長按才跳選單;一移動就取消
+                            let work = DispatchWorkItem {
+                                if let press = pressStart,
+                                   abs((dragX ?? press.x) - press.x) <= 10,
+                                   shortcutItems[press.index].shortcutIndex != nil
+                                    || shortcutItems[press.index].tag == 0 {
+                                    menuIndex = press.index
+                                }
+                            }
+                            longPressWork = work
+                            DispatchQueue.main.asyncAfter(
+                                deadline: .now() + 0.45, execute: work)
+                        }
+                        if let press = pressStart, abs(x - press.x) > 10 {
+                            longPressWork?.cancel()
+                            longPressWork = nil
+                        }
+                        // 手指座標連續追蹤,放大跟著手指走,不切頁
+                        dragX = x
                     }
-                    .onEnded { _ in
-                        if let dragIndex {
-                            withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
-                                selectedTab = shortcutItems[dragIndex].tag
+                    .onEnded { value in
+                        longPressWork?.cancel()
+                        longPressWork = nil
+                        let x = min(max(value.location.x, 0), geo.size.width - 1)
+                        let idx = min(max(Int(x / slot), 0),
+                                      shortcutItems.count - 1)
+                        let wasLongPress = menuIndex != nil
+                        pressStart = nil
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
+                            dragX = nil
+                            if !wasLongPress {
+                                selectedTab = shortcutItems[idx].tag
                             }
                         }
-                        dragIndex = nil
                     }
             )
         }
@@ -271,43 +286,77 @@ struct ContentView: View {
                 .overlay { Capsule().stroke(Theme.soft, lineWidth: 1) }
         )
         .padding(.horizontal, 14)
+        .padding(.top, 4)
         .padding(.bottom, 6)
+        .confirmationDialog(
+            menuIndex.map { shortcutItems[$0].title } ?? "",
+            isPresented: Binding(get: { menuIndex != nil },
+                                 set: { if !$0 { menuIndex = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let menuIndex, shortcutItems.indices.contains(menuIndex) {
+                let item = shortcutItems[menuIndex]
+                if let shortcutIndex = item.shortcutIndex {
+                    ForEach(HomeFeature.allCases.filter { $0 != .settings }) { option in
+                        Button(option.title) {
+                            homeConfig.setShortcut(option, at: shortcutIndex)
+                            self.menuIndex = nil
+                        }
+                    }
+                } else if item.tag == 0 {
+                    Button(homeConfig.homeShortcutCentered
+                           ? "主頁移到最左邊" : "主頁移到中間") {
+                        homeConfig.setHomeShortcutCentered(
+                            !homeConfig.homeShortcutCentered)
+                        self.menuIndex = nil
+                    }
+                }
+            }
+            Button("取消", role: .cancel) { menuIndex = nil }
+        }
     }
 
     private func shortcutButton(title: String, systemImage: String,
-                                tag: Int, index: Int) -> some View {
-        let focused = dragIndex ?? shortcutItems.firstIndex { $0.tag == selectedTab } ?? 0
-        let distance = abs(index - focused)
-        let scale: CGFloat = dragIndex == nil
-            ? (selectedTab == tag ? 1.12 : 1.0)
-            : (distance == 0 ? 1.45 : distance == 1 ? 1.18 : 1.0)
-        return Button {
+                                tag: Int, index: Int,
+                                slotWidth: CGFloat) -> some View {
+        // 放大鏡:依手指 x 與格子中心的連續距離計算,
+        // 手指下最大 1.45,鄰格次之,跟著手指平滑移動。
+        let scale: CGFloat = {
+            if let dragX {
+                let center = slotWidth * (CGFloat(index) + 0.5)
+                let distanceInSlots = abs(dragX - center) / slotWidth
+                return 1 + 0.45 * max(0, 1 - distanceInSlots / 1.6)
+            }
+            return selectedTab == tag ? 1.12 : 1.0
+        }()
+        let lift = -10 * (scale - 1) / 0.45
+        let highlighted = selectedTab == tag
+            || (dragX.map { Int($0 / slotWidth) } == index)
+        return VStack(spacing: 2) {
+            Image(systemName: systemImage)
+                .font(.title3)
+                .frame(width: 46, height: 46)
+                .background(
+                    Circle().fill(highlighted
+                                  ? Theme.pink : Theme.soft.opacity(0.55))
+                )
+                .foregroundStyle(highlighted ? Theme.onPink : Theme.muted)
+            Text(title)
+                .font(.caption2)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .foregroundStyle(selectedTab == tag ? Theme.pink : Theme.muted)
+        }
+        .scaleEffect(scale)
+        .offset(y: lift)
+        .contentShape(Rectangle())
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction {
             withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
                 selectedTab = tag
             }
-        } label: {
-            VStack(spacing: 2) {
-                Image(systemName: systemImage)
-                    .font(.title3)
-                    .frame(width: 46, height: 46)
-                    .background(
-                        Circle().fill(selectedTab == tag || dragIndex == index
-                                      ? Theme.pink : Theme.soft.opacity(0.55))
-                    )
-                    .foregroundStyle(selectedTab == tag || dragIndex == index
-                                     ? Theme.onPink : Theme.muted)
-                Text(title)
-                    .font(.caption2)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                    .foregroundStyle(selectedTab == tag ? Theme.pink : Theme.muted)
-            }
-            .scaleEffect(scale)
-            .animation(.spring(response: 0.25, dampingFraction: 0.65), value: scale)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(title)
     }
 
     private var homeView: some View {
