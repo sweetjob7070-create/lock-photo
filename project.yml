@@ -38,6 +38,10 @@ targets:
         NSRemindersFullAccessUsageDescription: 讀寫你的提醒事項，讓諾雅方舟和 Apple 提醒雙向同步
         NSHealthShareUsageDescription: 讀取健康裡的經期紀錄，和姨媽來了雙向同步
         NSHealthUpdateUsageDescription: 把姨媽來了的經期紀錄寫回健康
+        CFBundleURLTypes:
+          - CFBundleURLName: tw.naicha.lockphoto.auth
+            CFBundleURLSchemes:
+              - noahark
         LSApplicationQueriesSchemes:
           - comgooglemaps
           - line

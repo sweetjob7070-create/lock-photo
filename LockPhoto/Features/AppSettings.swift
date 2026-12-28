@@ -343,6 +343,7 @@ struct SettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                accountSyncSection
                 appearanceSection
                 helpSection
                 backupSection
@@ -364,6 +365,22 @@ struct SettingsView: View {
             }
         }
         .tint(Theme.pink)
+    }
+
+    private var accountSyncSection: some View {
+        sectionCard {
+            NavigationLink {
+                AccountSyncView()
+            } label: {
+                settingsRow(title: "帳號與同步", systemImage: "arrow.triangle.2.circlepath")
+            }
+            .buttonStyle(.plain)
+            Text(CloudSyncStore.shared.isLoggedIn
+                 ? "已登入，資料自動同步到其他裝置。"
+                 : "訪客模式（本機資料）。登入後可多裝置同步。")
+                .font(.footnote)
+                .foregroundStyle(Theme.pink)
+        }
     }
 
     private var appearanceSection: some View {

@@ -23,6 +23,7 @@ struct RootView: View {
                 .preferredColorScheme(appearance.colorScheme)
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
+                        CloudSyncStore.shared.start()
                         WidgetSummaryWriter.refresh(force: true)
                     }
                 }
