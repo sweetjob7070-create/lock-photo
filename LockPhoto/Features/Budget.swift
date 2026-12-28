@@ -5,6 +5,16 @@ struct BudgetSettings: Codable, Equatable {
     var monthlyTotal: Double = 0
     var categoryBudgets: [String: Double] = [:]
     var notifyOverspend: Bool = true
+
+    init() {}
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        monthlyTotal = (try? c.decodeIfPresent(Double.self, forKey: .monthlyTotal)) ?? 0
+        categoryBudgets = (try? c.decodeIfPresent(
+            [String: Double].self, forKey: .categoryBudgets)) ?? [:]
+        notifyOverspend = (try? c.decodeIfPresent(
+            Bool.self, forKey: .notifyOverspend)) ?? true
+    }
 }
 
 final class BudgetStore: ObservableObject {

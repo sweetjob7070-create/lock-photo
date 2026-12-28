@@ -388,7 +388,7 @@ struct ContentView: View {
     private var homeView: some View {
         NavigationStack {
             GeometryReader { geo in
-                let unit = (geo.size.width - 32 - 12) / 2
+                let unit = max(1, (geo.size.width - 32 - 12) / 2)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
                         ForEach(Array(homeRows.enumerated()), id: \.offset) { _, row in
@@ -478,7 +478,7 @@ struct ContentView: View {
 
     @ViewBuilder
     private func homeCardCell(_ card: HomeCardInstance, unit: CGFloat) -> some View {
-        let width = card.layout.size.widthUnits == 2 ? unit * 2 + 12 : unit
+        let width = max(1, card.layout.size.widthUnits == 2 ? unit * 2 + 12 : unit)
         let view = HomeFeatureCardView(feature: card.feature, layout: card.layout)
             .frame(width: width)
             .overlay(alignment: .topLeading) {
@@ -582,7 +582,6 @@ struct HomeFeatureCardView: View {
     let feature: HomeFeature
     var layout: HomeCardLayout? = nil
     @ObservedObject private var homeConfig = HomeConfigStore.shared
-    @State private var carrierTick = Date()
 
     private var effectiveLayout: HomeCardLayout {
         layout ?? homeConfig.cardLayout(for: feature)
@@ -601,7 +600,9 @@ struct HomeFeatureCardView: View {
                     .minimumScaleFactor(0.8)
             }
             if feature == .carrier && size != .tiny {
-                carrierCardContent(size: size)
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    carrierCardContent(size: size)
+                }
             } else if size != .tiny {
                 ForEach(summaryLines, id: \.self) { line in
                     Text(line)
@@ -663,11 +664,6 @@ struct HomeFeatureCardView: View {
                     .background(Capsule().fill(Theme.pink))
             }.buttonStyle(.plain)
         }
-        Color.clear.frame(height: 0)
-            .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) {
-                carrierTick = $0
-            }
-            .accessibilityHidden(true)
     }
 
     static func hms(_ seconds: Int) -> String {

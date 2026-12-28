@@ -30,6 +30,23 @@ enum HomeFeature: String, CaseIterable, Codable, Identifiable {
 
     var title: String {
         switch self {
+        case .habit: return "習慣養成"
+        case .period: return "姨媽來了"
+        case .notes: return "時光手帳"
+        case .diary: return "今日片段"
+        case .expense: return "天天記帳"
+        case .shopping: return "購物清單"
+        case .inventory: return "庫存盤點"
+        case .carrier: return "載具條碼"
+        case .album: return "整理相簿"
+        case .milestones: return "倒數紀念"
+        case .subscriptions: return "訂閱管理"
+        case .settings: return "設定"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
         case .habit: return "checkmark.seal.fill"
         case .period: return "moon.stars.fill"
         case .notes: return "calendar.day.timeline.left"
@@ -42,23 +59,6 @@ enum HomeFeature: String, CaseIterable, Codable, Identifiable {
         case .milestones: return "hourglass"
         case .subscriptions: return "repeat.circle.fill"
         case .settings: return "gearshape.fill"
-        }
-    }
-
-    var systemImage: String {
-        switch self {
-        case .habit: return "checkmark.circle"
-        case .period: return "calendar.badge.clock"
-        case .notes: return "note.text"
-        case .diary: return "book.closed"
-        case .expense: return "dollarsign.circle"
-        case .shopping: return "cart"
-        case .inventory: return "shippingbox"
-        case .carrier: return "barcode.viewfinder"
-        case .album: return "photo.on.rectangle.angled"
-        case .milestones: return "calendar.badge.heart"
-        case .subscriptions: return "creditcard"
-        case .settings: return "gearshape"
         }
     }
 
@@ -190,25 +190,39 @@ struct HomeConfig: Codable, Equatable {
     init() {}
 
     init(from decoder: Decoder) throws {
+        // 容錯解碼:任何單一欄位壞掉/未知值都用安全預設,絕不整份失敗閃退或遺失設定。
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        orderedFeatures = try container.decodeIfPresent(
-            [HomeFeature].self, forKey: .orderedFeatures) ?? HomeFeature.defaultOrder
-        hiddenFeatures = try container.decodeIfPresent(
-            Set<HomeFeature>.self, forKey: .hiddenFeatures) ?? []
-        hasCompletedFirstLaunch = try container.decodeIfPresent(
-            Bool.self, forKey: .hasCompletedFirstLaunch) ?? false
-        showPeriodCardOnHome = try container.decodeIfPresent(
-            Bool.self, forKey: .showPeriodCardOnHome) ?? false
-        showBalanceCardOnHome = try container.decodeIfPresent(
-            Bool.self, forKey: .showBalanceCardOnHome) ?? false
-        shortcutFeatures = try container.decodeIfPresent(
-            [HomeFeature].self, forKey: .shortcutFeatures) ?? [.habit, .carrier, .expense]
-        cardLayouts = try container.decodeIfPresent(
-            [String: HomeCardLayout].self, forKey: .cardLayouts) ?? [:]
-        homeShortcutCentered = try container.decodeIfPresent(
-            Bool.self, forKey: .homeShortcutCentered) ?? false
-        cards = try container.decodeIfPresent(
-            [HomeCardInstance].self, forKey: .cards)
+        func lossyFeatures(_ key: CodingKeys) -> [HomeFeature]? {
+            guard let raw = try? container.decodeIfPresent([String].self, forKey: key)
+            else { return nil }
+            return raw.compactMap { HomeFeature(rawValue: $0) }
+        }
+        orderedFeatures = lossyFeatures(.orderedFeatures) ?? HomeFeature.defaultOrder
+        hiddenFeatures = Set(lossyFeatures(.hiddenFeatures) ?? [])
+        hasCompletedFirstLaunch = (try? container.decodeIfPresent(
+            Bool.self, forKey: .hasCompletedFirstLaunch)) ?? false
+        showPeriodCardOnHome = (try? container.decodeIfPresent(
+            Bool.self, forKey: .showPeriodCardOnHome)) ?? false
+        showBalanceCardOnHome = (try? container.decodeIfPresent(
+            Bool.self, forKey: .showBalanceCardOnHome)) ?? false
+        shortcutFeatures = lossyFeatures(.shortcutFeatures) ?? [.habit, .carrier, .expense]
+        cardLayouts = (try? container.decodeIfPresent(
+            [String: HomeCardLayout].self, forKey: .cardLayouts)) ?? [:]
+        homeShortcutCentered = (try? container.decodeIfPresent(
+            Bool.self, forKey: .homeShortcutCentered)) ?? false
+        if let rawCards = try? container.decodeIfPresent(
+            [LossyCard].self, forKey: .cards) {
+            cards = rawCards.compactMap(\.value)
+        } else {
+            cards = nil
+        }
+    }
+
+    private struct LossyCard: Decodable {
+        let value: HomeCardInstance?
+        init(from decoder: Decoder) throws {
+            value = try? HomeCardInstance(from: decoder)
+        }
     }
 
     func cardLayout(for feature: HomeFeature) -> HomeCardLayout {
@@ -254,7 +268,13 @@ struct HomeConfig: Codable, Equatable {
                 HomeCardInstance(feature: $0, layout: cardLayout(for: $0))
             }
         }
-        cards = (cards ?? []).filter { $0.feature != .settings }
+        var seenCardIDs = Set<UUID>()
+        cards = Array((cards ?? []).filter { $0.feature != .settings }
+            .map { card -> HomeCardInstance in
+                var card = card
+                if !seenCardIDs.insert(card.id).inserted { card.id = UUID() }
+                return card
+            }.prefix(300))
         hiddenFeatures = Set(HomeFeature.allCases.filter { f in
             f.canHide && !(cards ?? []).contains { $0.feature == f }
         })
@@ -273,13 +293,35 @@ final class HomeConfigStore: ObservableObject {
     }
 
     init() {
+        // 啟動保護:上次啟動沒走到清除旗標(閃退),這次先把首頁卡
+        // 重置成安全預設(其他設定與資料不動),保證 App 打得開。
+        let crashedLastLaunch = UserDefaults.standard.bool(
+            forKey: "noah.launch.inProgress")
+        UserDefaults.standard.set(true, forKey: "noah.launch.inProgress")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+            UserDefaults.standard.set(false, forKey: "noah.launch.inProgress")
+        }
         if let data = UserDefaults.standard.data(forKey: Self.storageKey),
            let decoded = try? JSONDecoder().decode(HomeConfig.self, from: data) {
             var loaded = decoded
             loaded.normalize()
+            if crashedLastLaunch {
+                loaded.cards = loaded.visibleFeatures.map {
+                    HomeCardInstance(
+                        feature: $0,
+                        layout: HomeCardLayout(size: .tiny, style: .brownFrame))
+                }
+                loaded.normalize()
+            }
             config = loaded
         } else {
-            config = HomeConfig()
+            if let data = UserDefaults.standard.data(forKey: Self.storageKey) {
+                UserDefaults.standard.set(
+                    data, forKey: "noah.home.config.backup-undecodable")
+            }
+            var fallback = HomeConfig()
+            fallback.normalize()
+            config = fallback
         }
     }
 
