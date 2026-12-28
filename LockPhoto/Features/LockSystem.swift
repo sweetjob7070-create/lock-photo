@@ -916,12 +916,15 @@ struct LockPINSetupView: View {
 
     private enum Step {
         case chooseSource
+        case enterExisting
         case enterNew
     }
 
     @State private var step: Step
     @State private var pin = ""
     @State private var confirmPIN = ""
+    @State private var existingPIN = ""
+    @State private var existingSource: LockableFeature?
     @State private var message = ""
     @FocusState private var pinFocused: Bool
 
@@ -954,6 +957,8 @@ struct LockPINSetupView: View {
                     switch step {
                     case .chooseSource:
                         chooseSourceContent
+                    case .enterExisting:
+                        enterExistingContent
                     case .enterNew:
                         enterNewContent
                     }
@@ -995,6 +1000,43 @@ struct LockPINSetupView: View {
             step = .enterNew
             pinFocused = true
         }
+    }
+
+    @ViewBuilder
+    private var enterExistingContent: some View {
+        Text("輸入其他功能現在的密碼一次，之後這個功能就用同一組，不用重設。")
+            .font(.footnote)
+            .foregroundStyle(Theme.pink)
+            .multilineTextAlignment(.center)
+
+        SecureField("", text: $existingPIN,
+                    prompt: Text("其他功能的密碼").foregroundStyle(Theme.pink))
+            .keyboardType(.numberPad)
+            .font(.headline)
+            .foregroundStyle(Theme.pink)
+            .multilineTextAlignment(.center)
+            .padding()
+            .lockPinkBorderBox()
+            .focused($pinFocused)
+            .onChange(of: existingPIN) { _, newValue in
+                let cleaned = LockPINRules.digitsOnly(newValue)
+                if cleaned != newValue { existingPIN = cleaned }
+            }
+
+        LockPrimaryButton(title: "用這組密碼",
+                          systemImage: "lock.open") {
+            submitExisting()
+        }
+        .disabled(existingPIN.count < LockPINRules.minLength)
+        .opacity(existingPIN.count < LockPINRules.minLength ? 0.5 : 1)
+
+        Button("回上一步選擇") {
+            message = ""
+            existingPIN = ""
+            step = .chooseSource
+        }
+        .font(.footnote.bold())
+        .foregroundStyle(Theme.pink)
     }
 
     @ViewBuilder
@@ -1071,9 +1113,45 @@ struct LockPINSetupView: View {
             store.setLockEnabled(true, for: feature)
             store.markSessionUnlocked(feature)
             onComplete()
+        } else if let source {
+            // 舊格式密碼轉不了 hash 紀錄:請使用者輸入一次現有密碼,
+            // 驗證正確就把同一組存成統一密碼,不跳設定新密碼。
+            existingSource = source
+            message = ""
+            step = .enterExisting
+            pinFocused = true
         } else {
             message = "找不到其他功能的密碼，請自己重設一組"
             step = .enterNew
+        }
+    }
+
+    private func submitExisting() {
+        guard let source = existingSource else { return }
+        let limiter = store.attemptLimiter(for: source)
+        let wait = limiter.remainingWaitSeconds()
+        guard wait == 0 else {
+            message = "密碼錯誤太多次，請等 \(wait) 秒再試"
+            return
+        }
+        guard store.verifyPIN(existingPIN, for: source) else {
+            _ = limiter.recordFailure()
+            existingPIN = ""
+            message = "密碼不對，再試一次"
+            return
+        }
+        limiter.recordSuccess()
+        do {
+            try store.setSharedPIN(existingPIN)
+            store.pinMode = .shared
+            store.markAllLegacyPINsSuperseded(except: nil)
+            store.setLockEnabled(true, for: feature)
+            store.markSessionUnlocked(feature)
+            existingPIN = ""
+            message = ""
+            onComplete()
+        } catch {
+            message = "設定失敗，請再試一次"
         }
     }
 
