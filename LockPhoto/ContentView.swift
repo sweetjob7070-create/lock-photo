@@ -159,6 +159,108 @@ extension View {
     }
 }
 
+// MARK: - 原生 TabBar 長按
+
+/// 把靜止長按辨識器掛在原生 UITabBar 上:cancelsTouchesInView=false
+/// 且與系統手勢同時辨識,滑動放大鏡完全交給原生列,只有靜止長按
+/// 0.45 秒才回報格子位置(由左到右),用來跳更改快捷選單。
+struct TabBarLongPressInstaller: UIViewRepresentable {
+    var onLongPress: (Int) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onLongPress: onLongPress) }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: .zero)
+        view.isUserInteractionEnabled = false
+        context.coordinator.attach(from: view)
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        context.coordinator.onLongPress = onLongPress
+        context.coordinator.attach(from: view)
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var onLongPress: (Int) -> Void
+        private weak var installedBar: UITabBar?
+
+        init(onLongPress: @escaping (Int) -> Void) {
+            self.onLongPress = onLongPress
+        }
+
+        func attach(from view: UIView) {
+            DispatchQueue.main.async { [weak self, weak view] in
+                guard let self, let view,
+                      let bar = Self.findTabBar(from: view) else { return }
+                // 奶茶色:選中暖棕、未選中褐色(深色模式自動調整)
+                bar.tintColor = UIColor { trait in
+                    trait.userInterfaceStyle == .dark
+                        ? UIColor(red: 0xFB / 255, green: 0xF6 / 255,
+                                  blue: 0xEE / 255, alpha: 1)
+                        : UIColor(red: 0x7A / 255, green: 0x56 / 255,
+                                  blue: 0x3E / 255, alpha: 1)
+                }
+                bar.unselectedItemTintColor = UIColor { trait in
+                    trait.userInterfaceStyle == .dark
+                        ? UIColor(red: 0xB7 / 255, green: 0xA4 / 255,
+                                  blue: 0x8E / 255, alpha: 1)
+                        : UIColor(red: 0x9A / 255, green: 0x7F / 255,
+                                  blue: 0x6D / 255, alpha: 1)
+                }
+                guard self.installedBar !== bar else { return }
+                self.installedBar = bar
+                let recognizer = UILongPressGestureRecognizer(
+                    target: self, action: #selector(self.handle(_:)))
+                recognizer.minimumPressDuration = 0.45
+                recognizer.allowableMovement = 10
+                recognizer.cancelsTouchesInView = false
+                recognizer.delegate = self
+                bar.addGestureRecognizer(recognizer)
+            }
+        }
+
+        private static func findTabBar(from view: UIView) -> UITabBar? {
+            var root: UIView? = view
+            while let parent = root?.superview { root = parent }
+            guard let root else { return nil }
+            var queue = [root]
+            while !queue.isEmpty {
+                let current = queue.removeFirst()
+                if let bar = current as? UITabBar { return bar }
+                queue.append(contentsOf: current.subviews)
+            }
+            return nil
+        }
+
+        @objc private func handle(_ recognizer: UILongPressGestureRecognizer) {
+            guard recognizer.state == .began,
+                  let bar = recognizer.view as? UITabBar else { return }
+            let x = recognizer.location(in: bar).x
+            // 用實際按鈕子檢視定位格子(iOS 26 浮動列有左右邊距)
+            let buttons = bar.subviews
+                .filter { $0 is UIControl && $0.frame.width > 20 }
+                .sorted { $0.frame.minX < $1.frame.minX }
+            let index: Int
+            if buttons.count >= 5 {
+                index = buttons.enumerated().min {
+                    abs($0.element.frame.midX - x)
+                        < abs($1.element.frame.midX - x)
+                }?.offset ?? 0
+            } else {
+                let slot = bar.bounds.width / 5
+                index = min(max(Int(x / slot), 0), 4)
+            }
+            onLongPress(index)
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+        ) -> Bool { true }
+    }
+}
+
 // MARK: - 目錄首頁
 
 struct ContentView: View {
@@ -175,204 +277,38 @@ struct ContentView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-        TabView(selection: $selectedTab) {
-            homeView
-                .id(stackReset[0] ?? 0)
-                .shortcutBarClearance()
-                .tag(0)
-                .toolbar(.hidden, for: .tabBar)
-            ForEach(Array(homeConfig.shortcutFeatures.enumerated()), id: \.offset) { index, feature in
-                NavigationStack { destination(for: feature) }
-                    .id(stackReset[index + 1] ?? 0)
-                    .shortcutBarClearance()
-                    .tag(index + 1)
-                    .toolbar(.hidden, for: .tabBar)
+        // 原生 TabView(iOS 液態玻璃列與滑動放大鏡由系統提供),
+        // tint 奶茶暖棕;長按更改由掛在原生列上的手勢辨識器處理,
+        // 不攔截滑動,放大鏡效果完整保留。
+        TabView(selection: Binding(
+            get: { selectedTab },
+            set: { tag in
+                stackReset[tag, default: 0] += 1
+                selectedTab = tag
             }
-            NavigationStack { SettingsView() }
-                .id(stackReset[4] ?? 0)
-                .shortcutBarClearance()
-                .tag(4)
-                .toolbar(.hidden, for: .tabBar)
+        )) {
+            ForEach(shortcutItems, id: \.tag) { item in
+                tabContent(tag: item.tag)
+                    .id(stackReset[item.tag] ?? 0)
+                    .shortcutBarClearance()
+                    .tabItem {
+                        Label(item.title, systemImage: item.systemImage)
+                    }
+                    .tag(item.tag)
+            }
         }
         .tint(Theme.pink)
-        shortcutBar
-        }
         .background(Theme.cream.ignoresSafeArea())
-        .onAppear { WidgetSummaryWriter.refresh(force: true) }
-        .onReceive(NotificationCenter.default.publisher(
-            for: UserDefaults.didChangeNotification)) { _ in
-            WidgetSummaryWriter.refresh()
-        }
-    }
-
-    /// 底下快捷列:圓形按鈕,左右滑動時手指下放大(放大鏡效果),
-    /// 放開切換到那格。最左主頁、最右設定固定,中間三個長按可更改。
-    @State private var dragX: CGFloat? = nil
-    @State private var pressStart: (date: Date, x: CGFloat, index: Int)? = nil
-    @State private var longPressWork: DispatchWorkItem? = nil
-    @State private var menuIndex: Int? = nil
-
-    /// 五格排法:主頁在最左 = 主頁、快捷1、快捷2、快捷3、設定
-    /// 主頁在中間 = 快捷1、快捷2、主頁、快捷3、設定 (設定永遠最右)
-    private var shortcutItems: [(title: String, systemImage: String, tag: Int,
-                                 shortcutIndex: Int?)] {
-        let home = (title: "主頁", systemImage: "house.fill", tag: 0,
-                    shortcutIndex: Int?.none)
-        let settings = (title: "設定", systemImage: "gearshape.fill", tag: 4,
-                        shortcutIndex: Int?.none)
-        let customs = homeConfig.shortcutFeatures.enumerated().map {
-            (title: $0.element.title, systemImage: $0.element.systemImage,
-             tag: $0.offset + 1, shortcutIndex: Int?.some($0.offset))
-        }
-        if homeConfig.homeShortcutCentered, customs.count == 3 {
-            return [customs[0], customs[1], home, customs[2], settings]
-        }
-        return [home] + customs + [settings]
-    }
-
-    /// 液態玻璃透鏡:複製一份快捷列內容,以手指位置為錨點放大 1.35 倍,
-    /// 用圓形遮罩裁出泡泡,泡泡內圖標文字被放大,跟著手指連續移動。
-    @ViewBuilder
-    private func shortcutLens(width: CGFloat, slot: CGFloat) -> some View {
-        if let dragX, menuIndex == nil {
-            let diameter: CGFloat = 98  // 約列高 76 的 1.3 倍
-            let centerY: CGFloat = 38
-            ZStack {
-                // 放大後的內容(透鏡裡看到的)
-                HStack(spacing: 0) {
-                    ForEach(Array(shortcutItems.enumerated()), id: \.offset) { index, item in
-                        let highlighted = selectedTab == item.tag
-                            || Int(dragX / slot) == index
-                        ZStack {
-                            Capsule()
-                                .fill(highlighted ? Theme.soft : Color.clear)
-                                .frame(width: min(slot - 8, 64), height: 58)
-                            VStack(spacing: 2) {
-                                Image(systemName: item.systemImage)
-                                    .font(.title3)
-                                    .frame(height: 26)
-                                Text(item.title)
-                                    .font(.caption2)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.7)
-                            }
-                            .foregroundStyle(highlighted ? Theme.pink : Theme.muted)
-                        }
-                        .frame(width: slot, height: 64)
-                    }
-                }
-                .frame(width: width, height: 76)
-                .scaleEffect(1.35,
-                             anchor: UnitPoint(x: dragX / width, y: 0.5))
-                .mask {
-                    Circle()
-                        .frame(width: diameter, height: diameter)
-                        .position(x: dragX, y: centerY)
-                }
-                // 玻璃泡泡:半透明、高光、細邊框、輕陰影
-                Circle()
-                    .fill(
-                        RadialGradient(
-                            colors: [Color.white.opacity(0.28),
-                                     Color.white.opacity(0.06),
-                                     Color.white.opacity(0.16)],
-                            center: UnitPoint(x: 0.32, y: 0.28),
-                            startRadius: 4,
-                            endRadius: diameter * 0.62)
-                    )
-                    .overlay {
-                        Circle().stroke(
-                            LinearGradient(
-                                colors: [Color.white.opacity(0.85),
-                                          Color.white.opacity(0.25),
-                                          Theme.brownMarking.opacity(0.35)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing),
-                            lineWidth: 1.2)
-                    }
-                    .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
-                    .frame(width: diameter, height: diameter)
-                    .position(x: dragX, y: centerY)
-            }
-            .allowsHitTesting(false)
-            .transition(.scale(scale: 0.6).combined(with: .opacity))
-        }
-    }
-
-    private var shortcutBar: some View {
-        GeometryReader { geo in
-            let slot = geo.size.width / CGFloat(shortcutItems.count)
-            ZStack {
-                HStack(spacing: 0) {
-                    ForEach(Array(shortcutItems.enumerated()), id: \.offset) { index, item in
-                        shortcutButton(title: item.title, systemImage: item.systemImage,
-                                       tag: item.tag, index: index, slotWidth: slot)
-                            .frame(width: slot)
-                    }
-                }
-                shortcutLens(width: geo.size.width, slot: slot)
-            }
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        let x = min(max(value.location.x, 0), geo.size.width - 1)
-                        if pressStart == nil {
-                            let idx = min(max(Int(x / slot), 0),
-                                          shortcutItems.count - 1)
-                            pressStart = (Date(), x, idx)
-                            // 靜止長按才跳選單;一移動就取消
-                            let work = DispatchWorkItem {
-                                if let press = pressStart,
-                                   abs((dragX ?? press.x) - press.x) <= 10,
-                                   shortcutItems[press.index].shortcutIndex != nil
-                                    || shortcutItems[press.index].tag == 0 {
-                                    menuIndex = press.index
-                                }
-                            }
-                            longPressWork = work
-                            DispatchQueue.main.asyncAfter(
-                                deadline: .now() + 0.45, execute: work)
-                        }
-                        if let press = pressStart, abs(x - press.x) > 10 {
-                            longPressWork?.cancel()
-                            longPressWork = nil
-                        }
-                        // 手指座標連續追蹤,放大跟著手指走,不切頁
-                        dragX = x
-                    }
-                    .onEnded { value in
-                        longPressWork?.cancel()
-                        longPressWork = nil
-                        let x = min(max(value.location.x, 0), geo.size.width - 1)
-                        let idx = min(max(Int(x / slot), 0),
-                                      shortcutItems.count - 1)
-                        let wasLongPress = menuIndex != nil
-                        pressStart = nil
-                        withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
-                            dragX = nil
-                            if !wasLongPress {
-                                goToTab(shortcutItems[idx].tag)
-                            }
-                        }
-                    }
-            )
-        }
-        .frame(height: 76)
-        .animation(.spring(response: 0.28, dampingFraction: 0.72),
-                   value: dragX == nil)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
         .background(
-            Capsule()
-                .fill(Theme.cream.opacity(0.94))
-                .shadow(color: .black.opacity(0.14), radius: 14, y: 4)
-                .overlay { Capsule().stroke(Theme.soft, lineWidth: 1) }
+            TabBarLongPressInstaller { index in
+                guard shortcutItems.indices.contains(index) else { return }
+                let item = shortcutItems[index]
+                if item.shortcutIndex != nil || item.tag == 0 {
+                    menuIndex = index
+                }
+            }
+            .frame(width: 0, height: 0)
         )
-        .padding(.horizontal, 14)
-        .padding(.top, 4)
-        .padding(.bottom, 6)
         .confirmationDialog(
             menuIndex.map { shortcutItems[$0].title } ?? "",
             isPresented: Binding(get: { menuIndex != nil },
@@ -399,39 +335,45 @@ struct ContentView: View {
             }
             Button("取消", role: .cancel) { menuIndex = nil }
         }
+        .onAppear { WidgetSummaryWriter.refresh(force: true) }
+        .onReceive(NotificationCenter.default.publisher(
+            for: UserDefaults.didChangeNotification)) { _ in
+            WidgetSummaryWriter.refresh()
+        }
     }
 
-    private func shortcutButton(title: String, systemImage: String,
-                                tag: Int, index: Int,
-                                slotWidth: CGFloat) -> some View {
-        let highlighted = selectedTab == tag
-            || (dragX.map { Int($0 / slotWidth) } == index)
-        // 選中格淺奶茶橢圓底襯托圖標與標籤;滑動放大由液態玻璃
-        // 透鏡泡泡呈現,本體圖標標籤不放大。
-        return ZStack {
-            Capsule()
-                .fill(highlighted ? Theme.soft : Color.clear)
-                .frame(width: min(slotWidth - 8, 64), height: 58)
-            VStack(spacing: 2) {
-                Image(systemName: systemImage)
-                    .font(.title3)
-                    .frame(height: 26)
-                Text(title)
-                    .font(.caption2)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-            }
-            .foregroundStyle(highlighted ? Theme.pink : Theme.muted)
-        }
-        .frame(height: 64)
-        .contentShape(Rectangle())
-        .accessibilityLabel(title)
-        .accessibilityAddTraits(.isButton)
-        .accessibilityAction {
-            withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
-                goToTab(tag)
+    @ViewBuilder
+    private func tabContent(tag: Int) -> some View {
+        if tag == 0 {
+            homeView
+        } else if tag == 4 {
+            NavigationStack { SettingsView() }
+        } else if homeConfig.shortcutFeatures.indices.contains(tag - 1) {
+            NavigationStack {
+                destination(for: homeConfig.shortcutFeatures[tag - 1])
             }
         }
+    }
+
+    /// 長按選單對應的格子位置(原生列由左到右 0...4)。
+    @State private var menuIndex: Int? = nil
+
+    /// 五格排法:主頁在最左 = 主頁、快捷1、快捷2、快捷3、設定
+    /// 主頁在中間 = 快捷1、快捷2、主頁、快捷3、設定 (設定永遠最右)
+    private var shortcutItems: [(title: String, systemImage: String, tag: Int,
+                                 shortcutIndex: Int?)] {
+        let home = (title: "主頁", systemImage: "house.fill", tag: 0,
+                    shortcutIndex: Int?.none)
+        let settings = (title: "設定", systemImage: "gearshape.fill", tag: 4,
+                        shortcutIndex: Int?.none)
+        let customs = homeConfig.shortcutFeatures.enumerated().map {
+            (title: $0.element.title, systemImage: $0.element.systemImage,
+             tag: $0.offset + 1, shortcutIndex: Int?.some($0.offset))
+        }
+        if homeConfig.homeShortcutCentered, customs.count == 3 {
+            return [customs[0], customs[1], home, customs[2], settings]
+        }
+        return [home] + customs + [settings]
     }
 
     private var homeView: some View {
