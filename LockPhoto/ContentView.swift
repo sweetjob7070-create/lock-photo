@@ -179,49 +179,117 @@ struct ContentView: View {
         }
     }
 
-    /// 底下快捷列:最左主頁、最右設定固定,中間三個長按可更改
-    private var shortcutBar: some View {
-        HStack(spacing: 0) {
-            shortcutButton(title: "主頁", systemImage: "house.fill", tag: 0)
-            ForEach(Array(homeConfig.shortcutFeatures.enumerated()),
-                    id: \.offset) { index, feature in
-                shortcutButton(title: feature.title,
-                               systemImage: feature.systemImage,
-                               tag: index + 1)
-                    .contextMenu {
-                        ForEach(HomeFeature.allCases.filter { $0 != .settings }) { option in
-                            Button {
-                                homeConfig.setShortcut(option, at: index)
-                            } label: {
-                                Label(option.title, systemImage: option.systemImage)
-                            }
-                        }
-                    }
-            }
-            shortcutButton(title: "設定", systemImage: "gearshape.fill", tag: 4)
+    /// 底下快捷列:圓形按鈕,左右滑動時手指下放大(放大鏡效果),
+    /// 放開切換到那格。最左主頁、最右設定固定,中間三個長按可更改。
+    @State private var dragIndex: Int? = nil
+
+    /// 五格排法:主頁在最左 = 主頁、快捷1、快捷2、快捷3、設定
+    /// 主頁在中間 = 快捷1、快捷2、主頁、快捷3、設定 (設定永遠最右)
+    private var shortcutItems: [(title: String, systemImage: String, tag: Int,
+                                 shortcutIndex: Int?)] {
+        let home = (title: "主頁", systemImage: "house.fill", tag: 0,
+                    shortcutIndex: Int?.none)
+        let settings = (title: "設定", systemImage: "gearshape.fill", tag: 4,
+                        shortcutIndex: Int?.none)
+        let customs = homeConfig.shortcutFeatures.enumerated().map {
+            (title: $0.element.title, systemImage: $0.element.systemImage,
+             tag: $0.offset + 1, shortcutIndex: Int?.some($0.offset))
         }
-        .padding(.horizontal, 8)
-        .padding(.top, 8)
-        .padding(.bottom, 4)
-        .background(Theme.cream.opacity(0.96))
-        .overlay(alignment: .top) {
-            Rectangle().fill(Theme.soft).frame(height: 1)
+        if homeConfig.homeShortcutCentered, customs.count == 3 {
+            return [customs[0], customs[1], home, customs[2], settings]
         }
+        return [home] + customs + [settings]
     }
 
-    private func shortcutButton(title: String, systemImage: String, tag: Int) -> some View {
-        Button { selectedTab = tag } label: {
-            VStack(spacing: 3) {
+    private var shortcutBar: some View {
+        GeometryReader { geo in
+            let slot = geo.size.width / CGFloat(shortcutItems.count)
+            HStack(spacing: 0) {
+                ForEach(Array(shortcutItems.enumerated()), id: \.offset) { index, item in
+                    shortcutButton(title: item.title, systemImage: item.systemImage,
+                                   tag: item.tag, index: index)
+                        .frame(width: slot)
+                        .contextMenu {
+                            if let shortcutIndex = item.shortcutIndex {
+                                ForEach(HomeFeature.allCases.filter { $0 != .settings }) { option in
+                                    Button {
+                                        homeConfig.setShortcut(option, at: shortcutIndex)
+                                    } label: {
+                                        Label(option.title, systemImage: option.systemImage)
+                                    }
+                                }
+                            } else if item.tag == 0 {
+                                Button {
+                                    homeConfig.setHomeShortcutCentered(
+                                        !homeConfig.homeShortcutCentered)
+                                } label: {
+                                    Label(homeConfig.homeShortcutCentered
+                                          ? "主頁移到最左邊" : "主頁移到中間",
+                                          systemImage: "arrow.left.arrow.right")
+                                }
+                            }
+                        }
+                }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 12)
+                    .onChanged { value in
+                        let idx = Int(value.location.x / slot)
+                        dragIndex = min(max(idx, 0), shortcutItems.count - 1)
+                    }
+                    .onEnded { _ in
+                        if let dragIndex {
+                            withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
+                                selectedTab = shortcutItems[dragIndex].tag
+                            }
+                        }
+                        dragIndex = nil
+                    }
+            )
+        }
+        .frame(height: 76)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            Capsule()
+                .fill(Theme.cream.opacity(0.94))
+                .shadow(color: .black.opacity(0.14), radius: 14, y: 4)
+                .overlay { Capsule().stroke(Theme.soft, lineWidth: 1) }
+        )
+        .padding(.horizontal, 14)
+        .padding(.bottom, 6)
+    }
+
+    private func shortcutButton(title: String, systemImage: String,
+                                tag: Int, index: Int) -> some View {
+        let focused = dragIndex ?? shortcutItems.firstIndex { $0.tag == selectedTab } ?? 0
+        let distance = abs(index - focused)
+        let scale: CGFloat = dragIndex == nil
+            ? (selectedTab == tag ? 1.12 : 1.0)
+            : (distance == 0 ? 1.45 : distance == 1 ? 1.18 : 1.0)
+        return Button {
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
+                selectedTab = tag
+            }
+        } label: {
+            VStack(spacing: 2) {
                 Image(systemName: systemImage)
                     .font(.title3)
+                    .frame(width: 46, height: 46)
+                    .background(
+                        Circle().fill(selectedTab == tag || dragIndex == index
+                                      ? Theme.pink : Theme.soft.opacity(0.55))
+                    )
+                    .foregroundStyle(selectedTab == tag || dragIndex == index
+                                     ? Theme.onPink : Theme.muted)
                 Text(title)
                     .font(.caption2)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
+                    .foregroundStyle(selectedTab == tag ? Theme.pink : Theme.muted)
             }
-            .foregroundStyle(selectedTab == tag ? Theme.pink : Theme.muted)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 4)
+            .scaleEffect(scale)
+            .animation(.spring(response: 0.25, dampingFraction: 0.65), value: scale)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -256,12 +324,20 @@ struct ContentView: View {
                         NavigationLink { HomeEditView() } label: {
                             Label("編輯首頁", systemImage: "slider.horizontal.3")
                                 .font(.subheadline.bold()).foregroundStyle(Theme.pink)
+                                .padding(.horizontal, 14)
+                                .padding(.vertical, 12)
+                                .background(Capsule().fill(Theme.soft.opacity(0.6)))
+                                .contentShape(Capsule())
                         }
+                        .buttonStyle(.plain)
                         Spacer()
                     }
                 }
                 .padding(.horizontal)
-                .padding(.vertical, 24)
+                .padding(.top, 24)
+                // 底下快捷列是 safeAreaInset 浮在上面,ScrollView 內容
+                // 要留足夠底部空間,最後的「編輯首頁」才不會被擋住按不到
+                .padding(.bottom, 120)
             }
             .background(Theme.cream.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)

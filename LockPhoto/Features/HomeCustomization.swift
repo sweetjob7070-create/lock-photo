@@ -144,6 +144,8 @@ struct HomeConfig: Codable, Equatable {
     var shortcutFeatures: [HomeFeature] = [.habit, .carrier, .expense]
     /// 每個功能的首頁卡大小與樣式,自由組合
     var cardLayouts: [String: HomeCardLayout] = [:]
+    /// 底下快捷列「主頁」放中間 (true) 或最左邊 (false)
+    var homeShortcutCentered: Bool = false
 
     init() {}
 
@@ -163,6 +165,8 @@ struct HomeConfig: Codable, Equatable {
             [HomeFeature].self, forKey: .shortcutFeatures) ?? [.habit, .carrier, .expense]
         cardLayouts = try container.decodeIfPresent(
             [String: HomeCardLayout].self, forKey: .cardLayouts) ?? [:]
+        homeShortcutCentered = try container.decodeIfPresent(
+            Bool.self, forKey: .homeShortcutCentered) ?? false
     }
 
     func cardLayout(for feature: HomeFeature) -> HomeCardLayout {
@@ -244,6 +248,11 @@ final class HomeConfigStore: ObservableObject {
     var needsFirstLaunchPicker: Bool { !config.hasCompletedFirstLaunch }
 
     var shortcutFeatures: [HomeFeature] { config.shortcutFeatures }
+    var homeShortcutCentered: Bool { config.homeShortcutCentered }
+
+    func setHomeShortcutCentered(_ centered: Bool) {
+        config.homeShortcutCentered = centered
+    }
     var showPeriodCardOnHome: Bool { config.showPeriodCardOnHome }
     var showBalanceCardOnHome: Bool { config.showBalanceCardOnHome }
 
@@ -524,6 +533,12 @@ struct HomeEditView: View {
             }
 
             Section {
+                Picker("主頁位置", selection: homePositionBinding) {
+                    Text("最左邊").tag(false)
+                    Text("中間").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .listRowBackground(Theme.cream)
                 ForEach(0..<3, id: \.self) { index in
                     Picker("快捷 \(index + 1)", selection: shortcutBinding(index)) {
                         ForEach(HomeFeature.allCases.filter { $0 != .settings }) { feature in
@@ -538,7 +553,7 @@ struct HomeEditView: View {
                 Text("底下快捷列")
                     .foregroundStyle(Theme.pink)
             } footer: {
-                Text("最左邊固定是主頁，最右邊固定是設定，中間三個在這裡自己選。")
+                Text("最右邊固定是設定。主頁可以放最左邊或正中間,其餘三格在這裡自己選,長按底下快捷列也可以換。")
                     .foregroundStyle(Theme.pink.opacity(0.75))
             }
 
@@ -620,6 +635,13 @@ struct HomeEditView: View {
                 layout.style = $0
                 store.setCardLayout(layout, for: feature)
             }
+        )
+    }
+
+    private var homePositionBinding: Binding<Bool> {
+        Binding(
+            get: { store.homeShortcutCentered },
+            set: { store.setHomeShortcutCentered($0) }
         )
     }
 
