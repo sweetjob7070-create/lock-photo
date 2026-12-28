@@ -165,21 +165,32 @@ struct ContentView: View {
     @ObservedObject private var homeConfig = HomeConfigStore.shared
     @State private var showFirstLaunch = false
     @State private var selectedTab = 0
+    // 每格導航堆疊的重置序號:點快捷格就 +1 重建該格 NavigationStack,
+    // 清掉推入頁面,保證點主頁一定回主頁、其他格回功能根頁。
+    @State private var stackReset: [Int: Int] = [:]
+
+    private func goToTab(_ tag: Int) {
+        stackReset[tag, default: 0] += 1
+        selectedTab = tag
+    }
 
     var body: some View {
         VStack(spacing: 0) {
         TabView(selection: $selectedTab) {
             homeView
+                .id(stackReset[0] ?? 0)
                 .shortcutBarClearance()
                 .tag(0)
                 .toolbar(.hidden, for: .tabBar)
             ForEach(Array(homeConfig.shortcutFeatures.enumerated()), id: \.offset) { index, feature in
                 NavigationStack { destination(for: feature) }
+                    .id(stackReset[index + 1] ?? 0)
                     .shortcutBarClearance()
                     .tag(index + 1)
                     .toolbar(.hidden, for: .tabBar)
             }
             NavigationStack { SettingsView() }
+                .id(stackReset[4] ?? 0)
                 .shortcutBarClearance()
                 .tag(4)
                 .toolbar(.hidden, for: .tabBar)
@@ -270,7 +281,7 @@ struct ContentView: View {
                         withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
                             dragX = nil
                             if !wasLongPress {
-                                selectedTab = shortcutItems[idx].tag
+                                goToTab(shortcutItems[idx].tag)
                             }
                         }
                     }
@@ -357,7 +368,7 @@ struct ContentView: View {
         .accessibilityAddTraits(.isButton)
         .accessibilityAction {
             withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
-                selectedTab = tag
+                goToTab(tag)
             }
         }
     }
