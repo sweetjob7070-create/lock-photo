@@ -288,8 +288,8 @@ struct ContentView: View {
         var pendingSmall: HomeFeature?
         for feature in homeConfig.visibleFeatures {
             if homeConfig.cardLayout(for: feature).size == .large {
-                if let pendingSmall {
-                    rows.append([pendingSmall])
+                if let pending = pendingSmall {
+                    rows.append([pending])
                     pendingSmall = nil
                 }
                 rows.append([feature])
