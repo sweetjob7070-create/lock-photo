@@ -100,9 +100,40 @@ enum HomeFeature: String, CaseIterable, Codable, Identifiable {
 // MARK: 首頁卡片大小與樣式
 
 enum HomeCardSize: String, Codable, CaseIterable {
-    case large
+    case tiny
     case small
-    var title: String { self == .large ? "大卡" : "小卡" }
+    case medium
+    case xlarge
+
+    var title: String {
+        switch self {
+        case .tiny: return "特小"
+        case .small: return "小"
+        case .medium: return "中"
+        case .xlarge: return "大"
+        }
+    }
+
+    /// 格子制:小=1格、中=2格寬、大=4格(2x2)、特小=小卡一半高
+    var widthUnits: Int { self == .medium || self == .xlarge ? 2 : 1 }
+    var heightUnits: Double {
+        switch self {
+        case .tiny: return 0.5
+        case .small, .medium: return 1
+        case .xlarge: return 2
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        // 舊版 large=占整列,對應新版中(2格寬);不要變成新的大(2x2)
+        self = raw == "large" ? .medium : (HomeCardSize(rawValue: raw) ?? .small)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
 }
 
 enum HomeCardStyle: String, Codable, CaseIterable {
@@ -172,7 +203,7 @@ struct HomeConfig: Codable, Equatable {
     func cardLayout(for feature: HomeFeature) -> HomeCardLayout {
         if let layout = cardLayouts[feature.rawValue] { return layout }
         return feature == .habit
-            ? HomeCardLayout(size: .large, style: .brownFrame)
+            ? HomeCardLayout(size: .medium, style: .brownFrame)
             : HomeCardLayout(size: .small, style: .white)
     }
 
@@ -336,10 +367,11 @@ final class HomeConfigStore: ObservableObject {
 struct HomeLockBadgeView: View {
     var body: some View {
         Text("可上鎖")
-            .font(.caption2.bold())
+            .font(.system(size: 10, weight: .bold))
             .foregroundStyle(Theme.cream)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .fixedSize()
             .background(Theme.pink)
             .clipShape(Capsule())
     }
@@ -348,6 +380,7 @@ struct HomeLockBadgeView: View {
 /// 功能列的圖示+名稱+說明 (+可上鎖標籤)，挑選頁和編輯頁共用
 struct HomeFeatureLabelView: View {
     let feature: HomeFeature
+    var showsSubtitle: Bool = true
 
     var body: some View {
         HStack(spacing: 12) {
@@ -360,13 +393,18 @@ struct HomeFeatureLabelView: View {
                     Text(feature.title)
                         .font(.body.bold())
                         .foregroundStyle(Theme.pink)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                     if feature.isLockable {
                         HomeLockBadgeView()
                     }
                 }
-                Text(feature.subtitle)
-                    .font(.footnote)
-                    .foregroundStyle(Theme.pink.opacity(0.75))
+                if showsSubtitle {
+                    Text(feature.subtitle)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.pink.opacity(0.75))
+                        .lineLimit(1)
+                }
             }
         }
     }
@@ -467,6 +505,8 @@ struct FirstLaunchPickerView: View {
 /// 放在「設定」裡面連進來即可。
 struct HomeEditView: View {
     @ObservedObject private var store: HomeConfigStore
+    @AppStorage(HelpTextSettings.showAllKey) private var showAllHints = false
+    @State private var hintDismissed = HelpTextSettings.hasSeen("homeEdit")
 
     init(store: HomeConfigStore = .shared) {
         _store = ObservedObject(wrappedValue: store)
@@ -474,10 +514,31 @@ struct HomeEditView: View {
 
     var body: some View {
         List {
+            if showAllHints || !hintDismissed {
+                Section {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "lightbulb")
+                            .foregroundStyle(Theme.pink)
+                        Text("開關決定功能出不出現在首頁,按住一列拖曳調整順序。關掉只是收起來,資料不會被刪掉。卡片大小與樣式點小圖選。")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.pink)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Button("知道了") {
+                            HelpTextSettings.markSeen("homeEdit")
+                            hintDismissed = true
+                        }
+                        .font(.footnote.bold())
+                        .foregroundStyle(Theme.pink)
+                    }
+                    .listRowBackground(Theme.soft)
+                }
+            }
             Section {
                 ForEach(store.orderedFeatures.filter { $0 != .settings }) { feature in
                     HStack(spacing: 12) {
-                        HomeFeatureLabelView(feature: feature)
+                        HomeFeatureLabelView(
+                            feature: feature,
+                            showsSubtitle: showAllHints || !hintDismissed)
                         Spacer()
                         if feature.canHide {
                             Toggle("", isOn: visibilityBinding(for: feature))
@@ -507,20 +568,8 @@ struct HomeEditView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Label(feature.title, systemImage: feature.systemImage)
                             .foregroundStyle(Theme.pink)
-                        HStack(spacing: 12) {
-                            Picker("大小", selection: cardSizeBinding(feature)) {
-                                ForEach(HomeCardSize.allCases, id: \.self) { size in
-                                    Text(size.title).tag(size)
-                                }
-                            }
-                            .pickerStyle(.segmented)
-                            Picker("樣式", selection: cardStyleBinding(feature)) {
-                                ForEach(HomeCardStyle.allCases, id: \.self) { style in
-                                    Text(style.title).tag(style)
-                                }
-                            }
-                            .pickerStyle(.segmented)
-                        }
+                            .lineLimit(1)
+                        HomeCardStylePickerView(feature: feature)
                     }
                     .listRowBackground(Theme.cream)
                 }
@@ -528,7 +577,7 @@ struct HomeEditView: View {
                 Text("首頁卡片大小與樣式")
                     .foregroundStyle(Theme.pink)
             } footer: {
-                Text("每個功能自己選大卡或小卡、咖色框咖色字或白底,自由組合。")
+                Text("點小圖選大小與樣式:特小只顯示名稱,小=1格,中=2格寬,大=4格。")
                     .foregroundStyle(Theme.pink.opacity(0.75))
             }
 
@@ -560,7 +609,7 @@ struct HomeEditView: View {
             Section {
                 Toggle(isOn: periodCardBinding) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("在首頁顯示經期小卡")
+                        Text("在首頁遮蔽經期小卡")
                             .foregroundStyle(Theme.pink)
                         Text("例如下次經期預計日期")
                             .font(.footnote)
@@ -572,7 +621,7 @@ struct HomeEditView: View {
 
                 Toggle(isOn: balanceCardBinding) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("在首頁顯示結餘小卡")
+                        Text("在首頁遮蔽結餘小卡")
                             .foregroundStyle(Theme.pink)
                         Text("例如本月收支結餘")
                             .font(.footnote)
@@ -582,10 +631,10 @@ struct HomeEditView: View {
                 .tint(Theme.pink)
                 .listRowBackground(Theme.cream)
             } header: {
-                Text("首頁小卡")
+                Text("隱私遮蔽")
                     .foregroundStyle(Theme.pink)
             } footer: {
-                Text("經期和結餘是比較私人的資訊，預設不會出現在首頁。要顯示的話在這裡打開就好，隨時可以關掉。")
+                Text("經期和結餘是比較私人的資訊,預設遮蔽、不在首頁顯示數字。關掉遮蔽才會顯示,隨時可以再打開。")
                     .foregroundStyle(Theme.pink.opacity(0.75))
             }
 
@@ -654,15 +703,80 @@ struct HomeEditView: View {
 
     private var periodCardBinding: Binding<Bool> {
         Binding(
-            get: { store.showPeriodCardOnHome },
-            set: { store.setShowPeriodCardOnHome($0) }
+            get: { !store.showPeriodCardOnHome },
+            set: { store.setShowPeriodCardOnHome(!$0) }
         )
     }
 
     private var balanceCardBinding: Binding<Bool> {
         Binding(
-            get: { store.showBalanceCardOnHome },
-            set: { store.setShowBalanceCardOnHome($0) }
+            get: { !store.showBalanceCardOnHome },
+            set: { store.setShowBalanceCardOnHome(!$0) }
         )
+    }
+}
+
+// MARK: - 卡片樣式圖選
+
+/// 四種尺寸 × 咖框/白底,畫成小圖預覽點選,不用文字選單。
+struct HomeCardStylePickerView: View {
+    let feature: HomeFeature
+    @ObservedObject private var store = HomeConfigStore.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(HomeCardStyle.allCases, id: \.self) { style in
+                HStack(alignment: .bottom, spacing: 10) {
+                    ForEach(HomeCardSize.allCases, id: \.self) { size in
+                        thumbnail(size: size, style: style)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+    }
+
+    private func thumbnail(size: HomeCardSize, style: HomeCardStyle) -> some View {
+        let layout = store.cardLayout(for: feature)
+        let selected = layout.size == size && layout.style == style
+        let width: CGFloat = size.widthUnits == 2 ? 76 : 38
+        let height: CGFloat = CGFloat(size.heightUnits) * 34
+        return Button {
+            store.setCardLayout(
+                HomeCardLayout(size: size, style: style), for: feature)
+        } label: {
+            VStack(spacing: 3) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 7)
+                        .fill(style == .brownFrame ? Theme.cream : Theme.card)
+                    RoundedRectangle(cornerRadius: 7)
+                        .stroke(style == .brownFrame ? Theme.pink : Theme.soft,
+                                lineWidth: style == .brownFrame ? 1.5 : 1)
+                    VStack(spacing: 2) {
+                        Image(systemName: feature.systemImage)
+                            .font(.system(size: size == .tiny ? 9 : 12))
+                            .foregroundStyle(Theme.pink)
+                        if size != .tiny {
+                            Capsule().fill(Theme.soft)
+                                .frame(width: width * 0.55, height: 4)
+                        }
+                    }
+                }
+                .frame(width: width, height: height)
+                .overlay {
+                    if selected {
+                        RoundedRectangle(cornerRadius: 7)
+                            .stroke(Theme.pink, lineWidth: 2.5)
+                            .padding(-3)
+                    }
+                }
+                Text(size.title)
+                    .font(.caption2)
+                    .foregroundStyle(selected ? Theme.pink : Theme.muted)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(size.title) \(style.title)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

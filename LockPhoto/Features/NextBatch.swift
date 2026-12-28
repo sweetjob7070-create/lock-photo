@@ -83,7 +83,16 @@ struct CarrierCountdownView: View {
                     .font(.subheadline.bold())
                     .foregroundStyle(Theme.pink)
                 if let expiry {
-                    if expiry > context.date {
+                    if expiry > context.date && !LockCardService.hasVisibleCard {
+                        // 小卡不見了(例如更新 App 被系統清掉):不要假裝還在,
+                        // 顯示恢復中並立刻重新放卡,結束時間不重置。
+                        Text("小卡恢復中…")
+                            .font(.headline.bold())
+                            .foregroundStyle(Theme.text)
+                        Text("原定 \(timeText(expiry)) 消失,打開 App 會自動放回來")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.muted)
+                    } else if expiry > context.date {
                         let remaining = Int(expiry.timeIntervalSince(context.date))
                         Text("還剩 \(remaining / 3600) 小時 \((remaining % 3600) / 60) 分 \(remaining % 60) 秒")
                             .font(.headline.bold())
@@ -117,6 +126,7 @@ struct CarrierCountdownView: View {
                     .stroke(Theme.soft, lineWidth: 1)
             }
         }
+        .task { await CarrierNotificationScheduler.restoreCardAfterUpdateIfNeeded() }
     }
 
     private func timeText(_ date: Date) -> String {
