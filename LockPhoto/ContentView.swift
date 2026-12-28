@@ -483,7 +483,7 @@ struct ContentView: View {
                 text: "記家裡庫存數量,低於門檻會提醒快沒了。")
         case .carrier:
             CarrierView().helpHint(id: "carrier",
-                text: "選好載具圖片按「圖片顯示4小時」,條碼會出現在鎖定畫面大卡。")
+                text: "選好載具圖片按「上島顯示4小時」,條碼會出現在鎖定畫面大卡。")
         case .album:
             AlbumOrganizerView().helpHint(id: "album",
                 text: "App 只是媒介,不儲存你的照片影片,刪除會跳系統確認。")
@@ -6732,10 +6732,8 @@ struct CarrierView: View {
                 previewSection
                 CarrierCountdownView()
                 chooseSection
+                timerReminderSection
                 lockCardSection
-                NavigationLink { CarrierRefreshSettingsView() } label: {
-                    PinkButtonLabel(title: "自動刷新設定", systemImage: "arrow.triangle.2.circlepath")
-                }
 
                 if !statusMessage.isEmpty {
                     Text(statusMessage)
@@ -6794,11 +6792,29 @@ struct CarrierView: View {
         }
     }
 
+    // 上島計時提醒:重新放卡並開始計時,快消失前跳通知提醒。
+    private var timerReminderSection: some View {
+        Button {
+            Task {
+                do {
+                    try await CarrierNotificationScheduler.refreshCardNow()
+                    statusMessage = "已設定,開始計時。"
+                } catch {
+                    statusMessage = "設定失敗:\(error.localizedDescription)"
+                }
+            }
+        } label: {
+            PinkButtonLabel(title: "上島計時提醒", systemImage: "bell.badge")
+        }
+        .disabled(image == nil)
+        .opacity(image == nil ? 0.5 : 1)
+    }
+
     private var lockCardSection: some View {
         Button {
             Task { await startLockScreenOnlyCard() }
         } label: {
-            PinkButtonLabel(title: "圖片顯示4小時", systemImage: "lock.rectangle.stack")
+            PinkButtonLabel(title: "上島顯示4小時", systemImage: "lock.rectangle.stack")
         }
         .disabled(image == nil)
         .opacity(image == nil ? 0.5 : 1)

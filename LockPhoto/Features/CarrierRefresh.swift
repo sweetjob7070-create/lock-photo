@@ -15,7 +15,7 @@ import UserNotifications
 // 1. 在 LockPhotoApp 的 init() 裡呼叫 CarrierNotificationDelegate.install(),
 //    這樣 App 被結束後點通知進來也接得到(要在 App 啟動完成前掛上 delegate)。
 // 2. 每次成功放卡後呼叫 CarrierNotificationScheduler.recordCardStarted(),
-//    位置包括 CarrierView 按「圖片顯示4小時」成功之後,和 StartLockCardIntent
+//    位置包括 CarrierView 按「上島顯示4小時」成功之後,和 StartLockCardIntent
 //    的 perform() 成功之後。不呼叫的話,方式 (c) 不知道上次放卡時間,不會排通知。
 // 3. 在載具條碼頁或設定頁放 NavigationLink 到 CarrierRefreshSettingsView()。
 
@@ -457,7 +457,7 @@ struct CarrierRefreshSettingsView: View {
                         .font(.footnote)
                         .foregroundStyle(Theme.pink)
                 } else if CarrierNotificationScheduler.lastStartDate() == nil {
-                    Text("還沒有放卡紀錄。先按下面按鈕放一次卡,或到載具條碼頁按「圖片顯示4小時」,之後就會自動計時。")
+                    Text("還沒有放卡紀錄。到載具條碼頁按「上島計時提醒」,之後就會自動計時。")
                         .font(.footnote)
                         .foregroundStyle(Theme.pink)
                 } else {
@@ -473,11 +473,6 @@ struct CarrierRefreshSettingsView: View {
                     .foregroundStyle(Theme.pink)
             }
 
-            Button {
-                Task { await refreshCardFromSettings() }
-            } label: {
-                PinkButtonLabel(title: "現在放卡並開始計時", systemImage: "lock.rectangle.stack")
-            }
         }
     }
 

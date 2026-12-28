@@ -466,7 +466,7 @@ struct SettingsView: View {
             NavigationLink {
                 CarrierRefreshSettingsView()
             } label: {
-                settingsRow(title: "載具卡刷新", systemImage: "barcode.viewfinder")
+                settingsRow(title: "自動刷新設定", systemImage: "barcode.viewfinder")
             }
             .buttonStyle(.plain)
             Text("捷徑自動化、消失前通知,兩種方式的開關和教學。")
