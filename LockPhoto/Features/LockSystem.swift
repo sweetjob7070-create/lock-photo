@@ -9,10 +9,17 @@ import SwiftUI
 // 也可以每個功能各自一組。PIN 只存 PBKDF2 hash + salt (見 SecureStore.swift),
 // 不存明文。生物辨識失敗一律 fail closed:拒絕,不放行,只能改輸 PIN。
 //
-// 整合方式 (主代理參考):
-// - 功能畫面外層包 LockGateView(feature: .diary) { DiaryView() }
-// - 功能內容加上 .lockPrompt(for: .diary) 做第一次進來的上鎖提示
-// - 設定頁放 LockSettingsView()
+// 整合方式:
+// - 今日片段、保險箱、薪水計算外層都包 LockGateView,並加 .lockPrompt(...)
+//   做第一次進來的上鎖提示;設定頁放 LockSettingsView()。
+// - 今日片段/保險箱的舊 PIN(noah.diary.pin.* / noah.vault.pin.*)繼續可用:
+//   舊格式與新 PINHashRecord 同為 PBKDF2-HMAC-SHA256(salt 16 bytes、
+//   hash 32 bytes、120000 次),可無損轉成新紀錄驗證,不改寫舊 key、
+//   不要求重設。更早的 SHA256 舊格式無法轉換,改用 PINStore.matches
+//   無副作用驗證,驗證成功後再升級存成新格式(同一組 PIN)。
+// - 舊 PIN 只有在使用者明確換密碼、或明確選統一密碼來源時才停用
+//   (legacySuperseded),不會因為接上新系統就失效。忘記 PIN 沒有救援
+//   流程:不 invent 鎖死/重置路徑,維持 Face ID 或原 PIN 解鎖。
 // 注意 LockGateView 離開畫面 (onDisappear) 就重新上鎖;如果功能內部
 // 有 push 子頁面,子頁面返回後會回到鎖定畫面。需要內部導覽不重鎖的話,
 // 把 LockGateView 包在包含導覽的那一層外面。
@@ -40,6 +47,21 @@ enum LockableFeature: String, CaseIterable, Identifiable, Codable {
         case .vault: return "lock.shield.fill"
         case .income: return "banknote.fill"
         }
+    }
+
+    /// 舊系統(ContentView 的 PINStore)留下的 PIN 儲存,沒有就回 nil。
+    /// 今日片段與保險箱在舊版是強制上鎖,所以有舊 PIN 就代表原本有鎖。
+    var legacyPINStore: PINStore? {
+        switch self {
+        case .diary: return DiaryPIN
+        case .vault: return VaultPIN
+        case .income: return nil
+        }
+    }
+
+    /// 進入時先跳 Face ID、失敗才顯示 PIN 輸入(今日片段/保險箱的既有行為)。
+    var prefersFaceIDFirst: Bool {
+        self == .diary || self == .vault
     }
 }
 
@@ -104,6 +126,7 @@ final class LockSettingsStore: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        Self.migrateLegacyEnablement(defaults: defaults)
         self.lockedFeatures = Set(
             LockableFeature.allCases.filter { defaults.bool(forKey: Keys.enabled($0)) }
         )
@@ -128,10 +151,26 @@ final class LockSettingsStore: ObservableObject {
         static func promptNever(_ feature: LockableFeature) -> String {
             prefix + "promptNever." + feature.rawValue
         }
+        static func legacySuperseded(_ feature: LockableFeature) -> String {
+            prefix + "legacySuperseded." + feature.rawValue
+        }
+    }
+
+    /// 舊版今日片段/保險箱是強制上鎖:有舊 PIN、且新系統還沒記錄過
+    /// 開關時,把上鎖開關補成開啟,升級後維持原本有鎖的狀態。
+    /// 使用者之後在設定頁明確關閉會寫入 false,之後不再自動開啟。
+    private static func migrateLegacyEnablement(defaults: UserDefaults) {
+        for feature in LockableFeature.allCases {
+            guard let legacy = feature.legacyPINStore, legacy.hasPIN,
+                  defaults.object(forKey: Keys.enabled(feature)) == nil
+            else { continue }
+            defaults.set(true, forKey: Keys.enabled(feature))
+        }
     }
 
     /// 重新從 UserDefaults 載入 (例如備份匯入後)。
     func reload() {
+        Self.migrateLegacyEnablement(defaults: defaults)
         lockedFeatures = Set(
             LockableFeature.allCases.filter { defaults.bool(forKey: Keys.enabled($0)) }
         )
@@ -158,7 +197,8 @@ final class LockSettingsStore: ObservableObject {
 
     // MARK: PIN 紀錄
 
-    /// 這個功能目前生效的 PIN 紀錄 (依密碼方式決定讀統一或各自的)。
+    /// 這個功能目前生效的新格式 PIN 紀錄 (依密碼方式決定讀統一或各自的)。
+    /// 不含舊 PIN;驗證請用 pinRecords(for:) 加 legacyPINStore。
     func pinRecord(for feature: LockableFeature) -> PINHashRecord? {
         switch pinMode {
         case .shared: return sharedPINRecord()
@@ -166,26 +206,82 @@ final class LockSettingsStore: ObservableObject {
         }
     }
 
-    func hasPIN(for feature: LockableFeature) -> Bool {
-        pinRecord(for: feature) != nil
+    /// 舊 PIN 是否還有效:有舊儲存、且使用者還沒明確換掉/選統一密碼停用它。
+    func hasLegacyPIN(for feature: LockableFeature) -> Bool {
+        guard let legacy = feature.legacyPINStore, legacy.hasPIN else { return false }
+        return !defaults.bool(forKey: Keys.legacySuperseded(feature))
     }
 
-    /// 任一功能或統一密碼有沒有設定過 PIN。
+    /// 明確停用舊 PIN(換密碼、選統一密碼來源時呼叫)。
+    /// 只寫旗標,不刪舊 key:備份欄位與舊資料維持原樣,但不再能解鎖。
+    func markLegacyPINSuperseded(for feature: LockableFeature) {
+        guard feature.legacyPINStore != nil else { return }
+        defaults.set(true, forKey: Keys.legacySuperseded(feature))
+        objectWillChange.send()
+    }
+
+    func markAllLegacyPINsSuperseded(except kept: LockableFeature?) {
+        for feature in LockableFeature.allCases where feature != kept {
+            markLegacyPINSuperseded(for: feature)
+        }
+    }
+
+    /// 驗證時可接受的新格式紀錄:目前模式的紀錄,加上舊 PIN 無損轉換的
+    /// 紀錄(舊 PIN 還有效時)。兩者都存在時兩組都可解鎖,直到使用者
+    /// 明確換密碼或選統一密碼來源停用舊 PIN 為止,不會突然鎖死。
+    func pinRecords(for feature: LockableFeature) -> [PINHashRecord] {
+        var records: [PINHashRecord] = []
+        if let current = pinRecord(for: feature) {
+            records.append(current)
+        }
+        if hasLegacyPIN(for: feature),
+           let converted = feature.legacyPINStore?.convertedRecord,
+           !records.contains(converted) {
+            records.append(converted)
+        }
+        return records
+    }
+
+    /// 無法轉成新格式的舊 PIN(更早的 SHA256 格式)驗證入口,沒有就回 nil。
+    /// 可轉換的舊 PIN 已包含在 pinRecords(for:),不要重複驗證。
+    func unconvertedLegacyPINStore(for feature: LockableFeature) -> PINStore? {
+        guard hasLegacyPIN(for: feature),
+              let legacy = feature.legacyPINStore,
+              legacy.convertedRecord == nil
+        else { return nil }
+        return legacy
+    }
+
+    func hasPIN(for feature: LockableFeature) -> Bool {
+        pinRecord(for: feature) != nil || hasLegacyPIN(for: feature)
+    }
+
+    /// 任一功能或統一密碼有沒有設定過 PIN(含舊 PIN)。
     var hasAnyPIN: Bool {
         sharedPINRecord() != nil
-            || LockableFeature.allCases.contains { perFeaturePINRecord($0) != nil }
+            || LockableFeature.allCases.contains { hasPIN(for: $0) }
     }
 
     /// 除了這個功能以外,其他地方有沒有現成的密碼
-    /// (統一密碼,或別的功能各自的密碼)。
+    /// (統一密碼,或別的功能各自的密碼,含舊 PIN)。
     func hasOtherPIN(excluding feature: LockableFeature) -> Bool {
         sharedPINRecord() != nil || otherFeatureWithPIN(excluding: feature) != nil
     }
 
     func otherFeatureWithPIN(excluding feature: LockableFeature) -> LockableFeature? {
         LockableFeature.allCases.first {
-            $0 != feature && perFeaturePINRecord($0) != nil
+            $0 != feature && hasPIN(for: $0)
         }
+    }
+
+    /// 舊 PIN 驗證成功後把同一組 PIN 補存成新格式各自紀錄,
+    /// 之後選統一密碼來源時才有紀錄可複製。PIN 本身不變,
+    /// 舊 key 不動、不停用;已有各自紀錄時不覆寫。
+    func upgradeLegacyPIN(_ pin: String, for feature: LockableFeature) {
+        guard hasLegacyPIN(for: feature),
+              perFeaturePINRecord(feature) == nil
+        else { return }
+        try? setPerFeaturePIN(pin, for: feature)
     }
 
     /// 設定 PIN,依目前密碼方式存成統一密碼或該功能自己的密碼。
@@ -210,8 +306,12 @@ final class LockSettingsStore: ObservableObject {
     /// PBKDF2 需要一點時間,畫面驗證請用 LockPINEntryView (背景執行),
     /// 不要在 main thread 連續呼叫。
     func verifyPIN(_ pin: String, for feature: LockableFeature) -> Bool {
-        guard let record = pinRecord(for: feature) else { return false }
-        return PINHasher.verify(pin: pin, record: record)
+        if pinRecords(for: feature).contains(where: {
+            PINHasher.verify(pin: pin, record: $0)
+        }) {
+            return true
+        }
+        return unconvertedLegacyPINStore(for: feature)?.matches(pin) ?? false
     }
 
     func removePIN(for feature: LockableFeature) {
@@ -228,6 +328,8 @@ final class LockSettingsStore: ObservableObject {
 
     func removePerFeaturePIN(_ feature: LockableFeature) {
         defaults.removeObject(forKey: Keys.pin(feature))
+        // 移除密碼後不要讓舊 PIN 又冒出來變成有效密碼。
+        markLegacyPINSuperseded(for: feature)
         objectWillChange.send()
     }
 
@@ -249,7 +351,14 @@ final class LockSettingsStore: ObservableObject {
             pinMode = .shared
             return true
         }
-        guard let feature, let record = perFeaturePINRecord(feature) else {
+        // 來源可以是新格式各自紀錄,或舊 PIN 無損轉換的紀錄。
+        // 更早的 SHA256 舊格式轉不了:回傳 false,等使用者先用原 PIN
+        // 進一次該功能(驗證成功會自動升級存成新格式)再選。
+        guard let feature,
+              let record = perFeaturePINRecord(feature)
+                ?? (hasLegacyPIN(for: feature)
+                    ? feature.legacyPINStore?.convertedRecord : nil)
+        else {
             return false
         }
         save(record, forKey: Keys.sharedPIN)
@@ -355,7 +464,7 @@ enum BiometricAuth {
         return activeCount > 0
     }
 
-    /// 舊畫面 (例如 ContentView 的 DiaryLockView) 自己呼叫 Face ID 時,
+    /// 其他畫面(例如備份驗證)自己呼叫 Face ID 時,
     /// 開始/結束各呼叫一次,避免 LockGateView 誤判離開而重鎖。
     static func beginAuthenticationSession() {
         counterLock.lock()
@@ -390,9 +499,11 @@ enum BiometricAuth {
     /// 進行生物辨識。只用 biometrics policy (不接受裝置密碼代替),
     /// 裝置不支援、未設定、辨識失敗、使用者取消,全部回傳 false。
     /// 只有系統明確回報成功才回傳 true (fail closed)。
-    static func authenticate(reason: String) async -> Bool {
+    /// fallbackTitle 非空時,系統彈窗會顯示該藍色按鈕(例如「輸入今日片段密碼」),
+    /// 點了回傳 false,呼叫端再顯示 PIN 輸入;空字串則不顯示。
+    static func authenticate(reason: String, fallbackTitle: String = "") async -> Bool {
         let context = LAContext()
-        context.localizedFallbackTitle = ""
+        context.localizedFallbackTitle = fallbackTitle
         var error: NSError?
         guard context.canEvaluatePolicy(
             .deviceOwnerAuthenticationWithBiometrics, error: &error
@@ -424,32 +535,54 @@ struct LockPINEntryView: View {
     var title: String?
     var subtitle: String?
     var autoBiometrics: Bool
+    /// true 時先跳 Face ID,失敗或點藍色「輸入X密碼」才顯示 PIN 輸入
+    /// (今日片段/保險箱既有行為);生物辨識關閉或不可用時直接顯示 PIN。
+    var faceIDFirst: Bool
     let onSuccess: () -> Void
 
     @State private var pin = ""
     @State private var message = ""
     @State private var waitRemaining = 0
     @State private var triedAutoBiometrics = false
+    @State private var showPINEntry: Bool
     @State private var lastCountedCandidate: String?
     @State private var verifyToken = UUID()
     @FocusState private var pinFocused: Bool
+    @Environment(\.scenePhase) private var scenePhase
 
     init(feature: LockableFeature,
          store: LockSettingsStore = .shared,
          title: String? = nil,
          subtitle: String? = nil,
          autoBiometrics: Bool = false,
+         faceIDFirst: Bool = false,
          onSuccess: @escaping () -> Void) {
         self.feature = feature
         _store = ObservedObject(wrappedValue: store)
         self.title = title
         self.subtitle = subtitle
         self.autoBiometrics = autoBiometrics
+        self.faceIDFirst = faceIDFirst
         self.onSuccess = onSuccess
+        _showPINEntry = State(initialValue: !faceIDFirst
+            || !store.biometricsEnabled
+            || !BiometricAuth.canUseBiometrics())
     }
 
     private var limiter: PINAttemptLimiter {
         store.attemptLimiter(for: feature)
+    }
+
+    /// 目前還要等幾秒:新嘗試限制器,和舊系統留下的鎖定(只有舊 PIN
+    /// 是唯一可接受密碼時才算,免得擋住新密碼)取較長者。
+    private func currentWaitSeconds() -> Int {
+        var wait = limiter.remainingWaitSeconds()
+        if store.pinRecord(for: feature) == nil,
+           store.hasLegacyPIN(for: feature),
+           let legacy = feature.legacyPINStore {
+            wait = max(wait, legacy.lockoutRemaining)
+        }
+        return wait
     }
 
     var body: some View {
@@ -460,54 +593,55 @@ struct LockPINEntryView: View {
                     .font(.system(size: 44))
                     .foregroundStyle(Theme.pink)
 
-                Text(title ?? "輸入\(feature.displayName)密碼")
-                    .font(.subheadline.bold())
-                    .foregroundStyle(Theme.pink)
-                    .multilineTextAlignment(.center)
-
-                if let subtitle {
-                    Text(subtitle)
-                        .font(.footnote)
+                if showPINEntry {
+                    Text(title ?? "輸入\(feature.displayName)密碼")
+                        .font(.subheadline.bold())
                         .foregroundStyle(Theme.pink)
                         .multilineTextAlignment(.center)
-                }
 
-                SecureField("", text: $pin,
-                            prompt: Text("\(feature.displayName)密碼")
-                                .foregroundStyle(Theme.pink))
-                    .keyboardType(.numberPad)
-                    .font(.headline)
-                    .foregroundStyle(Theme.pink)
-                    .multilineTextAlignment(.center)
-                    .padding()
-                    .lockPinkBorderBox()
-                    .focused($pinFocused)
-                    .disabled(waitRemaining > 0)
-                    .onChange(of: pin) { oldValue, newValue in
-                        handlePINChange(old: oldValue, new: newValue)
+                    if let subtitle {
+                        Text(subtitle)
+                            .font(.footnote)
+                            .foregroundStyle(Theme.pink)
+                            .multilineTextAlignment(.center)
                     }
 
-                if waitRemaining > 0 {
-                    Text("密碼錯誤太多次，請等 \(waitRemaining) 秒再試")
-                        .font(.footnote.bold())
+                    SecureField("", text: $pin,
+                                prompt: Text("\(feature.displayName)密碼")
+                                    .foregroundStyle(Theme.pink))
+                        .keyboardType(.numberPad)
+                        .font(.headline)
                         .foregroundStyle(Theme.pink)
                         .multilineTextAlignment(.center)
-                } else if !message.isEmpty {
-                    Text(message)
-                        .font(.footnote)
-                        .foregroundStyle(Theme.pink)
-                        .multilineTextAlignment(.center)
-                }
+                        .padding()
+                        .lockPinkBorderBox()
+                        .focused($pinFocused)
+                        .disabled(waitRemaining > 0)
+                        .onChange(of: pin) { oldValue, newValue in
+                            handlePINChange(old: oldValue, new: newValue)
+                        }
 
-                if store.biometricsEnabled && BiometricAuth.canUseBiometrics() {
-                    LockSecondaryButton(
-                        title: "用 \(BiometricAuth.biometryName()) 解鎖",
-                        systemImage: "faceid"
-                    ) {
-                        authenticateWithBiometrics()
+                    if waitRemaining > 0 {
+                        Text("密碼錯誤太多次，請等 \(waitRemaining) 秒再試")
+                            .font(.footnote.bold())
+                            .foregroundStyle(Theme.pink)
+                            .multilineTextAlignment(.center)
+                    } else if !message.isEmpty {
+                        Text(message)
+                            .font(.footnote)
+                            .foregroundStyle(Theme.pink)
+                            .multilineTextAlignment(.center)
+                    }
+
+                    if store.biometricsEnabled && BiometricAuth.canUseBiometrics() {
+                        LockSecondaryButton(
+                            title: "用 \(BiometricAuth.biometryName()) 解鎖",
+                            systemImage: "faceid"
+                        ) {
+                            authenticateWithBiometrics()
+                        }
                     }
                 }
-
                 Spacer()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -515,20 +649,29 @@ struct LockPINEntryView: View {
             .padding(.top, 40)
         }
         .lockKeyboardDismissToolbar()
+        .onChange(of: scenePhase) { _, phase in
+            // 防呆:Face ID 已結束但 PIN 輸入還沒顯示時,回到前景就顯示,
+            // 不要停在只有鎖頭圖示、沒得按的畫面。
+            if phase == .active && faceIDFirst && !showPINEntry
+                && !BiometricAuth.isAuthenticating {
+                showPINEntry = true
+                if waitRemaining == 0 { pinFocused = true }
+            }
+        }
         .onAppear {
-            waitRemaining = limiter.remainingWaitSeconds()
+            waitRemaining = currentWaitSeconds()
             if autoBiometrics && store.biometricsEnabled && !triedAutoBiometrics {
                 triedAutoBiometrics = true
                 authenticateWithBiometrics()
-            } else if waitRemaining == 0 {
+            } else if waitRemaining == 0 && showPINEntry {
                 pinFocused = true
             }
         }
         .task {
             // 鎖定倒數:每 0.5 秒更新剩餘秒數,歸零後恢復輸入。
-            var previous = limiter.remainingWaitSeconds()
+            var previous = currentWaitSeconds()
             while !Task.isCancelled {
-                let remaining = limiter.remainingWaitSeconds()
+                let remaining = currentWaitSeconds()
                 if remaining != waitRemaining {
                     waitRemaining = remaining
                 }
@@ -566,17 +709,34 @@ struct LockPINEntryView: View {
 
     private func verify(candidate: String) {
         guard waitRemaining == 0 else { return }
-        guard let record = store.pinRecord(for: feature) else {
+        // 可接受的紀錄含舊 PIN 轉換紀錄;轉不了的舊格式另外無副作用驗證。
+        // 不呼叫舊 PINStore.verify:它每呼叫一次就計一次失敗,
+        // 逐字輸入時會把打對的人也計進去。
+        let legacyConverted = store.hasLegacyPIN(for: feature)
+            ? feature.legacyPINStore?.convertedRecord : nil
+        let records = store.pinRecords(for: feature)
+            .filter { $0 != legacyConverted }
+        let legacy = store.unconvertedLegacyPINStore(for: feature)
+        guard !records.isEmpty || legacyConverted != nil || legacy != nil else {
             message = "尚未設定密碼"
             return
         }
         let token = UUID()
         verifyToken = token
         DispatchQueue.global(qos: .userInitiated).async {
-            let ok = PINHasher.verify(pin: candidate, record: record)
+            let legacyOK = (legacyConverted.map {
+                PINHasher.verify(pin: candidate, record: $0)
+            } ?? false) || (legacy?.matches(candidate) ?? false)
+            let ok = legacyOK || records.contains {
+                PINHasher.verify(pin: candidate, record: $0)
+            }
             DispatchQueue.main.async {
                 guard verifyToken == token, pin == candidate else { return }
                 if ok {
+                    if legacyOK {
+                        // 舊 PIN 驗證成功:同一組 PIN 補存新格式,之後照常可用。
+                        store.upgradeLegacyPIN(candidate, for: feature)
+                    }
                     limiter.recordSuccess()
                     clearPINWithoutCounting()
                     message = ""
@@ -621,9 +781,15 @@ struct LockPINEntryView: View {
     }
 
     private func authenticateWithBiometrics() {
+        if faceIDFirst {
+            // 跟舊行為一樣:Face ID 期間不顯示 PIN 輸入。
+            showPINEntry = false
+            pinFocused = false
+        }
         Task {
             let ok = await BiometricAuth.authenticate(
-                reason: "解鎖\(feature.displayName)"
+                reason: "解鎖\(feature.displayName)",
+                fallbackTitle: faceIDFirst ? "輸入\(feature.displayName)密碼" : ""
             )
             await MainActor.run {
                 if ok {
@@ -632,8 +798,10 @@ struct LockPINEntryView: View {
                     message = ""
                     onSuccess()
                 } else {
-                    // fail closed:辨識失敗不放行,改輸 PIN。
-                    message = "辨識失敗，請輸入密碼"
+                    // fail closed:辨識失敗或點藍色「輸入X密碼」都不放行,
+                    // 改顯示 PIN 輸入,輸對自動解鎖。
+                    showPINEntry = true
+                    message = faceIDFirst ? "" : "辨識失敗，請輸入密碼"
                     if waitRemaining == 0 {
                         pinFocused = true
                     }
@@ -656,6 +824,7 @@ struct LockGateView<Content: View>: View {
     private let content: () -> Content
 
     @State private var unlocked = false
+    @State private var lastUnlockedAt: Date?
     @Environment(\.scenePhase) private var scenePhase
 
     init(feature: LockableFeature,
@@ -677,9 +846,17 @@ struct LockGateView<Content: View>: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background
-                || (phase != .active && !BiometricAuth.isAuthenticating) {
+            if phase == .background {
                 lock()
+            } else if phase != .active && !BiometricAuth.isAuthenticating {
+                // Face ID 成功後 inactive 事件可能晚到:剛解鎖 2 秒內
+                // 不因 inactive 重鎖(舊日記鎖也是解鎖後延遲恢復遮罩)。
+                let justUnlocked = lastUnlockedAt.map {
+                    Date().timeIntervalSince($0) < 2
+                } ?? false
+                if !justUnlocked {
+                    lock()
+                }
             }
         }
         .onDisappear {
@@ -696,13 +873,16 @@ struct LockGateView<Content: View>: View {
             LockPINEntryView(
                 feature: feature,
                 store: store,
-                autoBiometrics: true
+                autoBiometrics: true,
+                faceIDFirst: feature.prefersFaceIDFirst
             ) {
                 unlocked = true
+                lastUnlockedAt = Date()
             }
         } else {
             LockPINSetupView(feature: feature, store: store) {
                 unlocked = true
+                lastUnlockedAt = Date()
             }
         }
     }
@@ -886,6 +1066,8 @@ struct LockPINSetupView: View {
     private func useSameAsOther() {
         let source = store.otherFeatureWithPIN(excluding: feature)
         if store.useSharedPIN(from: source) {
+            // 明確選了跟其他功能一樣:這個功能原本的舊 PIN 停用。
+            store.markLegacyPINSuperseded(for: feature)
             store.setLockEnabled(true, for: feature)
             store.markSessionUnlocked(feature)
             onComplete()
@@ -914,6 +1096,8 @@ struct LockPINSetupView: View {
             } else {
                 try store.setPIN(pin, for: feature)
             }
+            // 明確設定/更換了新 PIN:舊 PIN 停用,不再兩組都能解鎖。
+            store.markLegacyPINSuperseded(for: feature)
             store.setLockEnabled(true, for: feature)
             store.markSessionUnlocked(feature)
             pin = ""
@@ -971,8 +1155,8 @@ struct LockVerifyView: View {
 }
 
 /// 換密碼流程:先驗證舊 PIN 或 Face ID,通過才設定新 PIN。
-/// 忘記 PIN 又無法生物辨識時沒有救援路徑 (刻意的 fail closed),
-/// 整合時要決定是否提供其他救援方式。
+/// 忘記 PIN 又無法生物辨識時沒有救援路徑(刻意的 fail closed):
+/// 不提供重置/鎖死流程,維持原 PIN 或 Face ID 解鎖,不要 invent。
 struct LockChangePINView: View {
     let feature: LockableFeature
     @ObservedObject var store: LockSettingsStore
@@ -1166,7 +1350,11 @@ struct LockSettingsView: View {
             ForEach(pendingSharedSources) { source in
                 Button("用\(source.displayName)的密碼") {
                     if store.useSharedPIN(from: source) {
+                        // 明確選了統一密碼來源:其他功能的舊 PIN 停用。
+                        store.markAllLegacyPINsSuperseded(except: source)
                         message = "已改成統一密碼，全部功能都用\(source.displayName)的密碼"
+                    } else {
+                        message = "這個功能的密碼還是舊格式，先用原密碼進一次\(source.displayName)完成升級，再選一次"
                     }
                 }
             }

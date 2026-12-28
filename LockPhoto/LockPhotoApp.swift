@@ -21,20 +21,24 @@ struct RootView: View {
         ZStack {
             ContentView()
                 .preferredColorScheme(appearance.colorScheme)
-                .updatePrompt()
+            // 更新提示目前隱藏(TestFlight 連結未定):不掛 .updatePrompt(),
+            // UpdateChecker 外殼保留在 AppSettings.swift,使用者看不到也點不到。
 
             // 上滑到 App 背景作業畫面時遮住內容，不讓資訊被看見
-            if scenePhase != .active && !diaryLockState.isAuthenticating {
+            // Face ID 彈窗造成的 inactive 不遮:舊備份驗證看 DiaryLockState,
+            // 新鎖定系統看 BiometricAuth,兩邊都要排除。
+            if scenePhase != .active && !diaryLockState.isAuthenticating
+                && !BiometricAuth.isAuthenticating {
                 ZStack {
-                    Color(red: 253 / 255, green: 248 / 255, blue: 244 / 255)
+                    Theme.cream
                         .ignoresSafeArea()
                     VStack(spacing: 16) {
                         Image(systemName: "lock.fill")
                             .font(.system(size: 44))
-                            .foregroundStyle(Color(red: 227 / 255, green: 109 / 255, blue: 133 / 255))
+                            .foregroundStyle(Theme.pink)
                         Text("諾雅方舟")
                             .font(.headline)
-                            .foregroundStyle(Color(red: 227 / 255, green: 109 / 255, blue: 133 / 255))
+                            .foregroundStyle(Theme.pink)
                     }
                 }
             }

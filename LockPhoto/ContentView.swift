@@ -1,5 +1,7 @@
+import AVFoundation
 import CommonCrypto
 import CoreLocation
+import Darwin
 import CryptoKit
 import MapKit
 import EventKit
@@ -156,21 +158,16 @@ struct ContentView: View {
                         NavigationLink { HabitView() } label: { HomeHabitCardView() }
                             .buttonStyle(.plain)
                     }
-                    ForEach(homeConfig.visibleFeatures) { feature in
+                    ForEach(homeConfig.visibleFeatures.filter { $0 != .habit }) { feature in
                         NavigationLink {
                             destination(for: feature)
                         } label: {
                             PinkButtonLabel(title: feature.title, systemImage: feature.systemImage)
                         }
                     }
-                    HStack(spacing: 16) {
-                        NavigationLink { FeedbackView() } label: {
-                            PinkButtonLabel(title: "意見箱", systemImage: "envelope.open")
-                        }
-                        NavigationLink { PlansView() } label: {
-                            PinkButtonLabel(title: "訂閱與支持", systemImage: "heart")
-                        }
-                    }
+                    // 意見箱、訂閱與支持目前隱藏:需要註冊/伺服器/金流,
+                    // 尚未啟用。FeedbackView / PlansView 外殼保留在
+                    // FeedbackAndPlans.swift,但首頁不放入口,不留死按鈕。
                     HStack {
                         NavigationLink { HomeEditView() } label: {
                             Label("編輯首頁", systemImage: "slider.horizontal.3")
@@ -215,7 +212,11 @@ struct ContentView: View {
         case .habit: HabitView()
         case .period: PeriodView()
         case .notes: NotesView()
-        case .diary: DiaryView().lockPrompt(for: .diary)
+        case .diary:
+            // 鎖定系統閘門:有舊 PIN 時自動維持上鎖,進去先 Face ID、
+            // 失敗點藍色「輸入今日片段密碼」才輸 PIN,輸對自動解鎖。
+            LockGateView(feature: .diary) { DiaryView() }
+                .lockPrompt(for: .diary)
         case .expense: ExpenseView()
         case .shopping: ShoppingListView()
         case .inventory: InventoryView()
@@ -233,6 +234,12 @@ struct BackupFile: Codable {
     var strings: [String: String]
     var files: [String: Data]
     var carrierImage: Data?
+    /// defaults 裡哪些 key 在本機是 SecureStore 加密儲存 (日記/保險箱)。
+    /// 備份檔裡存的是解密後的明文 (由備份碼加密保護整個備份檔),
+    /// 匯入時要用新手機的 Keychain 金鑰重新加密再存。
+    /// 舊備份沒有這個欄位 (nil):那時的日記/保險箱是舊手機金鑰的
+    /// 密文,匯入時另外處理,解不開就略過那兩項,不覆蓋現有資料。
+    var encryptedDefaults: [String]?
 }
 
 struct EncryptedBackupFile: Codable {
@@ -294,7 +301,12 @@ struct BackupView: View {
     @State private var pendingImportURL: URL?
 
     private let dataKeys = ["noah.notes.v1", "noah.vault.v1", "noah.diary.v1", "noah.expenses.v1", "noah.shopping.v1", "noah.inventory.v1", "noah.period.v1", "noah.milestones.v1", "noah.habits.v1", "noah.home.config.v1", "noah.income.entries.v1", "noah.income.identities.v1", "noah.feedback.drafts.v1", "noah.carrier.refresh.v1"]
-    private let stringKeys = ["noah.diary.pin.hash", "noah.diary.pin.salt", "noah.vault.pin.hash", "noah.vault.pin.salt"]
+    /// 本機以 SecureStore 加密儲存的 key。匯出先解密再用備份碼加密,
+    /// 匯入用這支手機的金鑰重新加密;絕不把本機密文原樣搬進備份,
+    /// 否則換手機還原永遠解不開。
+    private let encryptedDataKeys: Set<String> = ["noah.vault.v1", "noah.diary.v1"]
+    // PIN hash/salt 不進備份:匯入本來就禁止覆寫 PIN,匯出只會讓
+    // 短 PIN 的 hash 被拿去離線猜。換手機還原後重新設定 PIN 即可。
 
     var body: some View {
         VStack(spacing: 24) {
@@ -320,8 +332,14 @@ struct BackupView: View {
         }
         .padding()
         .creamPage(title: "備份")
-        .sheet(item: $exportURL) { url in
-            ShareSheet(items: [url])
+        .sheet(item: $exportURL, onDismiss: {
+            // 分享結束就刪掉暫存的加密備份檔,不留在 tmp 裡
+            if let exportURL { try? FileManager.default.removeItem(at: exportURL) }
+            exportURL = nil
+        }) { url in
+            ShareSheet(items: [url], onComplete: {
+                try? FileManager.default.removeItem(at: url)
+            })
         }
         .sheet(isPresented: $showExportCode) {
             codeSheet(title: "設定備份碼", confirm: true) {
@@ -407,42 +425,59 @@ struct BackupView: View {
         }
     }
 
+    // 清掉之前匯出留在 tmp 的備份檔(只刪自己檔名前綴的)
+    private func removeStaleExportFiles() {
+        let tmp = FileManager.default.temporaryDirectory
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: tmp.path)) ?? []
+        for name in names where name.hasPrefix("NoahArk-backup-") && name.hasSuffix(".json") {
+            try? FileManager.default.removeItem(at: tmp.appendingPathComponent(name))
+        }
+    }
+
     private func exportBackup(code: String) {
-        var defaults: [String: Data] = [:]
-        for key in dataKeys {
-            if let data = UserDefaults.standard.data(forKey: key) { defaults[key] = data }
-        }
-        var strings: [String: String] = [:]
-        for key in stringKeys {
-            if let value = UserDefaults.standard.string(forKey: key) { strings[key] = value }
-        }
-        var files: [String: Data] = [:]
-        if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
-            let folder = docs.appendingPathComponent("DiaryImages", isDirectory: true)
+        removeStaleExportFiles()
+        do {
+            var defaults: [String: Data] = [:]
+            var encryptedKeys: [String] = []
+            for key in dataKeys {
+                guard let data = UserDefaults.standard.data(forKey: key) else { continue }
+                if encryptedDataKeys.contains(key) {
+                    // 先用本機金鑰解密,備份檔裡存明文,由備份碼加密保護整個
+                    // 備份檔。解不開就整個匯出失敗,不產出換機還原不了的備份。
+                    defaults[key] = try SecureStore.decryptedForBackupExport(data)
+                    encryptedKeys.append(key)
+                } else {
+                    defaults[key] = data
+                }
+            }
+            var files: [String: Data] = [:]
+            let folder = DiaryImageFiles.directory
             if let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) {
-                for name in names {
+                for name in names where BackupImportGuard.isExactSafeEmbeddedFileName(name) {
+                    // 只匯出白名單檔名,確保自己的備份一定能通過匯入驗證
                     if let data = try? Data(contentsOf: folder.appendingPathComponent(name)) {
                         files[name] = data
                     }
                 }
             }
-        }
-        var carrier: Data?
-        if let url = SharedStore.sharedImageURL {
-            carrier = try? Data(contentsOf: url)
-        }
-        let backup = BackupFile(defaults: defaults, strings: strings, files: files, carrierImage: carrier)
-        do {
+            // 匯出前先驗總量/數量,超過匯入上限就不要產出還原不了的備份
+            _ = try BackupImportGuard.validateEmbeddedFiles(files)
+            var carrier: Data?
+            if let url = SharedStore.sharedImageURL {
+                carrier = try? Data(contentsOf: url)
+            }
+            let backup = BackupFile(defaults: defaults, strings: [:], files: files,
+                                    carrierImage: carrier, encryptedDefaults: encryptedKeys)
             let plain = try JSONEncoder().encode(backup)
             let data = try BackupCrypto.encrypt(plain, code: code)
             let formatter = DateFormatter()
             formatter.dateFormat = "yyyyMMdd-HHmm"
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("NoahArk-backup-\(formatter.string(from: Date())).json")
-            try data.write(to: url, options: .atomic)
+            try data.write(to: url, options: [.atomic, .completeFileProtection])
             exportURL = url
             status = "加密備份檔做好了，存到 iCloud 雲碟"
         } catch {
-            status = "匯出失敗"
+            status = "匯出失敗，沒有產生備份檔(日記/保險箱解不開，或照片太多太大)"
         }
     }
 
@@ -450,40 +485,165 @@ struct BackupView: View {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         do {
+            // 先用檔案屬性驗副檔名與大小,再把檔案讀進記憶體
+            try BackupImportGuard.validateBackupFile(at: url)
             let data = try Data(contentsOf: url)
-            guard data.count <= 512 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
+            try BackupImportGuard.validateBackupData(data)
             // 只接受加密備份，不再接受明文備份
             let plain = try BackupCrypto.decrypt(data, code: code)
             let backup = try JSONDecoder().decode(BackupFile.self, from: plain)
-            // 白名單：只匯入已知資料 key，PIN hash/salt 不可被備份覆寫
-            for (key, value) in backup.defaults where dataKeys.contains(key) {
-                UserDefaults.standard.set(value, forKey: key)
+
+            // ---- 全部驗證完、準備好要寫的內容,才開始寫入 ----
+            guard backup.defaults.count <= dataKeys.count,
+                  backup.strings.count <= 16 else {
+                throw CocoaError(.fileReadCorruptFile)
             }
-            for (key, value) in backup.strings where stringKeys.contains(key) && !key.contains(".pin.") {
-                UserDefaults.standard.set(value, forKey: key)
+            let declaredEncrypted = Set(backup.encryptedDefaults ?? [])
+            guard declaredEncrypted.isSubset(of: encryptedDataKeys) else {
+                throw CocoaError(.fileReadCorruptFile)
             }
-            if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
-                let folder = docs.appendingPathComponent("DiaryImages", isDirectory: true)
-                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                let allowedExt: Set<String> = ["jpg", "jpeg", "png", "heic", "mov", "mp4", "gif"]
-                for (name, fileData) in backup.files {
-                    let safe = (name as NSString).lastPathComponent
-                    guard allowedExt.contains((safe as NSString).pathExtension.lowercased()),
-                          fileData.count <= 200 * 1024 * 1024 else { continue }
-                    try? fileData.write(to: folder.appendingPathComponent(safe),
-                                        options: [.atomic, .completeFileProtection])
+            var preparedDefaults: [String: Data] = [:]
+            var skippedEncrypted: [String] = []
+            for (key, value) in backup.defaults {
+                // 白名單:未知 key 或超大值一律拒絕整個匯入,不默默略過。
+                // PIN/鎖定相關 key 永遠不准被備份覆寫。
+                guard BackupImportGuard.isImportableDefaultsKey(key, allowedKeys: Set(dataKeys)),
+                      value.count <= BackupImportGuard.maxDefaultsValueBytes else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                if encryptedDataKeys.contains(key) {
+                    let plaintext: Data?
+                    if declaredEncrypted.contains(key) {
+                        // 新格式:備份裡是明文 JSON
+                        plaintext = SecureStore.isValidJSONContainer(value) ? value : nil
+                        guard plaintext != nil else {
+                            throw CocoaError(.fileReadCorruptFile)
+                        }
+                    } else {
+                        // 舊格式:同手機密文解得開、或舊明文,才拿得到明文;
+                        // 換機的舊密文解不開就略過這一項,保留現有資料,
+                        // 其他資料照常匯入,最後在狀態訊息明說。
+                        plaintext = try? SecureStore.decryptedForBackupExport(value)
+                    }
+                    if let plaintext {
+                        guard Self.isValidEncryptedPayload(plaintext, forKey: key) else {
+                            throw CocoaError(.fileReadCorruptFile)
+                        }
+                        // 用這支手機的 Keychain 金鑰重新加密再存
+                        preparedDefaults[key] = try SecureStore.encrypt(plaintext)
+                    } else {
+                        skippedEncrypted.append(key)
+                    }
+                } else {
+                    if key == "noah.notes.v1",
+                       (try? JSONDecoder().decode([NoteItem].self, from: value)) == nil {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                    preparedDefaults[key] = value
                 }
             }
-            if let carrier = backup.carrierImage, let image = UIImage(data: carrier) {
-                _ = SharedStore.save(image)
+            // strings 不匯入:PIN 永遠不被備份覆寫 (上面只驗數量上限)
+            let preparedFiles = try BackupImportGuard.validateEmbeddedFiles(backup.files)
+            var carrierImage: UIImage?
+            if let carrier = backup.carrierImage {
+                guard carrier.count <= BackupImportGuard.maxCarrierImageBytes,
+                      let image = UIImage(data: carrier) else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                carrierImage = image
+            }
+
+            // ---- 寫入,失敗就回復原狀 (原子匯入) ----
+            try applyImport(defaults: preparedDefaults, files: preparedFiles)
+            if let carrierImage {
+                _ = SharedStore.save(carrierImage)
                 WidgetCenter.shared.reloadAllTimelines()
             }
             MilestoneStore.shared.reload()
-            status = "匯入完成，重新打開 App 看資料"
+            if skippedEncrypted.isEmpty {
+                status = "匯入完成，重新打開 App 看資料"
+            } else {
+                status = "匯入完成，但舊備份的日記/保險箱在這支手機解不開，已保留原本資料；重新打開 App 看資料"
+            }
         } catch {
-            status = "匯入失敗，備份碼不對或檔案不對"
+            status = "匯入失敗，備份碼不對或檔案不對，原本資料沒有被更動"
         }
     }
+
+    /// 日記/保險箱明文必須能 decode 成預期型別,才准匯入,
+    /// 避免把壞資料加密存進去之後每次開啟都解不開。
+    private static func isValidEncryptedPayload(_ data: Data, forKey key: String) -> Bool {
+        switch key {
+        case "noah.diary.v1":
+            return (try? JSONDecoder().decode([DiaryEntry].self, from: data)) != nil
+        case "noah.vault.v1":
+            return (try? JSONDecoder().decode([NoteItem].self, from: data)) != nil
+        default:
+            return false
+        }
+    }
+
+    /// 原子寫入匯入內容:先備份會被覆寫的 defaults 與檔案,
+    /// 任一步失敗就全部回復,不留部分匯入。
+    private func applyImport(defaults: [String: Data], files: [String: Data]) throws {
+        let standard = UserDefaults.standard
+        var previousDefaults: [String: Data] = [:]
+        for key in defaults.keys {
+            if let previous = standard.data(forKey: key) {
+                previousDefaults[key] = previous
+            }
+        }
+        let folder = DiaryImageFiles.directory
+        let rollbackFolder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("NoahArk-import-rollback-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: rollbackFolder, withIntermediateDirectories: true,
+            attributes: [.protectionKey: FileProtectionType.complete]
+        )
+        defer { try? FileManager.default.removeItem(at: rollbackFolder) }
+        var overwrittenFiles: [String] = []
+        var createdFiles: [String] = []
+        do {
+            for (key, value) in defaults {
+                standard.set(value, forKey: key)
+            }
+            for (name, fileData) in files {
+                let destination = folder.appendingPathComponent(name)
+                if FileManager.default.fileExists(atPath: destination.path) {
+                    try FileManager.default.copyItem(
+                        at: destination,
+                        to: rollbackFolder.appendingPathComponent(name)
+                    )
+                    overwrittenFiles.append(name)
+                } else {
+                    createdFiles.append(name)
+                }
+                try fileData.write(to: destination,
+                                   options: [.atomic, .completeFileProtection])
+            }
+        } catch {
+            for key in defaults.keys {
+                if let previous = previousDefaults[key] {
+                    standard.set(previous, forKey: key)
+                } else {
+                    standard.removeObject(forKey: key)
+                }
+            }
+            for name in createdFiles {
+                try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+            }
+            for name in overwrittenFiles {
+                let destination = folder.appendingPathComponent(name)
+                try? FileManager.default.removeItem(at: destination)
+                try? FileManager.default.copyItem(
+                    at: rollbackFolder.appendingPathComponent(name), to: destination
+                )
+                try? SecureStore.setCompleteFileProtection(at: destination)
+            }
+            throw error
+        }
+    }
+
 }
 
 extension URL: @retroactive Identifiable {
@@ -492,8 +652,11 @@ extension URL: @retroactive Identifiable {
 
 struct ShareSheet: UIViewControllerRepresentable {
     let items: [Any]
+    var onComplete: (() -> Void)? = nil
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
+        let controller = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        controller.completionWithItemsHandler = { _, _, _, _ in onComplete?() }
+        return controller
     }
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
@@ -677,8 +840,15 @@ struct NoteItem: Identifiable, Codable {
         title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
         body = try container.decodeIfPresent(String.self, forKey: .body) ?? ""
         updatedAt = try container.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
-        imageFiles = try container.decodeIfPresent([String].self, forKey: .imageFiles) ?? []
-        liveVideoFiles = try container.decodeIfPresent([String: String].self, forKey: .liveVideoFiles) ?? [:]
+        // 檔名只接受安全的單一檔名 (無路徑成分、副檔名白名單),
+        // 拒絕備份/資料裡植入的 ../ 路徑穿越字串
+        imageFiles = (try container.decodeIfPresent([String].self, forKey: .imageFiles) ?? [])
+            .filter { BackupImportGuard.isExactSafeEmbeddedFileName($0) }
+        liveVideoFiles = (try container.decodeIfPresent([String: String].self, forKey: .liveVideoFiles) ?? [:])
+            .filter {
+                BackupImportGuard.isExactSafeEmbeddedFileName($0.key)
+                    && BackupImportGuard.isExactSafeEmbeddedFileName($0.value)
+            }
         linkURLs = try container.decodeIfPresent([String].self, forKey: .linkURLs) ?? []
     }
 }
@@ -687,15 +857,38 @@ final class NotesStore: ObservableObject {
     @Published var notes: [NoteItem] = [] {
         didSet { save() }
     }
+    /// 保險箱資料存在但解不開 (或加密儲存失敗):停用儲存,原始
+    /// 資料保持不動,畫面顯示復原提示,不用範例/空白覆蓋它。
+    @Published private(set) var isLoadFailed = false
 
     private let key: String
     private var isLoading = false
+    private var isEncrypted: Bool { key == "noah.vault.v1" }
 
     init(key: String = "noah.notes.v1", presets: [NoteItem]? = nil) {
         self.key = key
-        if let raw = UserDefaults.standard.data(forKey: key),
-           let data = (try? SecureStore.decrypt(raw)) ?? raw,
-           let decoded = try? JSONDecoder().decode([NoteItem].self, from: data) {
+        if isEncrypted {
+            // 保險箱:加密載入,舊明文只做一次性遷移,解不開 fail closed
+            switch SecureStore.loadEncryptedOrLegacyPlaintext(forKey: key, isValidPlaintext: {
+                (try? JSONDecoder().decode([NoteItem].self, from: $0)) != nil
+            }) {
+            case .missing:
+                notes = presets ?? []
+            case .loaded(let data), .migratedPlaintext(let data):
+                if let decoded = try? JSONDecoder().decode([NoteItem].self, from: data) {
+                    isLoading = true
+                    notes = decoded
+                    isLoading = false
+                } else {
+                    isLoadFailed = true
+                    notes = []
+                }
+            case .undecryptable:
+                isLoadFailed = true
+                notes = []
+            }
+        } else if let raw = UserDefaults.standard.data(forKey: key),
+                  let decoded = try? JSONDecoder().decode([NoteItem].self, from: raw) {
             isLoading = true
             notes = decoded
             isLoading = false
@@ -716,15 +909,42 @@ final class NotesStore: ObservableObject {
     }
 
     private func save() {
-        guard !isLoading else { return }
-        if let data = try? JSONEncoder().encode(notes) {
-            // 保險箱加密儲存，一般記事維持原格式
-            if key == "noah.vault.v1", let sealed = try? SecureStore.encrypt(data) {
-                UserDefaults.standard.set(sealed, forKey: key)
-            } else {
-                UserDefaults.standard.set(data, forKey: key)
+        guard !isLoading, !isLoadFailed else { return }
+        guard let data = try? JSONEncoder().encode(notes) else { return }
+        if isEncrypted {
+            // 保險箱加密儲存;加密失敗就停用儲存 (fail closed),
+            // 絕不退回明文寫入
+            guard let sealed = try? SecureStore.encrypt(data) else {
+                DispatchQueue.main.async { self.isLoadFailed = true }
+                return
             }
+            UserDefaults.standard.set(sealed, forKey: key)
+        } else {
+            UserDefaults.standard.set(data, forKey: key)
         }
+    }
+}
+
+/// 加密資料解不開時的復原畫面:說明資料還在、已停用儲存,
+/// 引導用加密備份還原,不提供會覆蓋原始資料的操作。
+struct SecureLoadRecoveryView: View {
+    let name: String
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "lock.shield")
+                .font(.largeTitle)
+                .foregroundStyle(Theme.pink)
+            Text("\(name)資料解不開")
+                .font(.headline)
+                .foregroundStyle(Theme.pink)
+            Text("這支手機上有一份\(name)資料，但用這支手機的金鑰解不開(換手機或重新安裝後可能發生)。為了不覆蓋它，現在先停用儲存，原本資料還在。\n\n請回首頁點備份圖示，匯入你之前匯出的加密備份檔來還原；如果沒有備份，這份資料無法復原。")
+                .font(.subheadline)
+                .foregroundStyle(Theme.pink)
+                .multilineTextAlignment(.center)
+        }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -837,7 +1057,8 @@ struct NotesView: View {
     private var myNotesList: some View {
         List {
             NavigationLink {
-                VaultView()
+                LockGateView(feature: .vault) { VaultView() }
+                    .lockPrompt(for: .vault)
             } label: {
                 Label("保險箱", systemImage: "lock.fill")
                     .font(.subheadline.bold())
@@ -1039,6 +1260,10 @@ struct NoteEditorView: View {
                                     DiaryImageThumbnail(file: file)
                                 }
                                 Button {
+                                    // 配對影片一起刪,不留孤兒檔
+                                    if let video = note.liveVideoFiles[file] {
+                                        DiaryImageFiles.delete(video)
+                                    }
                                     note.imageFiles.removeAll { $0 == file }
                                     note.liveVideoFiles[file] = nil
                                     DiaryImageFiles.delete(file)
@@ -1373,38 +1598,256 @@ struct ExpressionParser {
 
 struct LinkPreviewData: Equatable {
     var title: String
-    var imageURL: URL?
+    /// 預覽圖直接存下載好的資料 (已通過 SSRF 檢查與大小上限),
+    /// 不讓 AsyncImage 自己去抓未檢查的 og:image 網址。
+    var imageData: Data?
 }
 
 enum LinkPreviewService {
     private static var cache: [String: LinkPreviewData] = [:]
+    private static let maxHTMLBytes = 2 * 1024 * 1024
+    private static let maxImageBytes = 5 * 1024 * 1024
+    private static let maxOEmbedBytes = 512 * 1024
 
-    // 只允許 https、擋內網/本機位址，避免被拿來探測區網
+    // MARK: URL 檢查 (SSRF 防護)
+
+    /// 同步檢查:https、無帳密、只准 443 port、主機名合法,
+    /// IP literal (含整數/hex/octal/短寫法與 IPv6) 必須是公開位址。
+    /// 一般主機名還要再過 isAllowedResolved 的 DNS 檢查。
     static func isAllowed(_ url: URL) -> Bool {
-        guard url.scheme?.lowercased() == "https", let host = url.host?.lowercased() else { return false }
-        if host == "localhost" || host.hasSuffix(".local") || host.hasSuffix(".internal") { return false }
-        let parts = host.split(separator: ".").compactMap { Int($0) }
-        if parts.count == 4 {
-            if parts[0] == 10 || parts[0] == 127 || parts[0] == 0 { return false }
-            if parts[0] == 192 && parts[1] == 168 { return false }
-            if parts[0] == 172 && (16...31).contains(parts[1]) { return false }
-            if parts[0] == 169 && parts[1] == 254 { return false }
+        guard url.scheme?.lowercased() == "https",
+              url.user == nil, url.password == nil,
+              url.port == nil || url.port == 443,
+              var host = url.host?.lowercased(), !host.isEmpty,
+              !host.contains("%") else { return false }
+        if host.hasSuffix(".") { host.removeLast() }
+        guard !host.isEmpty else { return false }
+        if host == "localhost" || host.hasSuffix(".localhost")
+            || host.hasSuffix(".local") || host.hasSuffix(".internal")
+            || host.hasSuffix(".home.arpa") { return false }
+        if host.contains(":") {
+            guard let bytes = ipv6Bytes(host) else { return false }
+            return isPublicIPv6(bytes)
         }
-        if host.contains(":") { return false } // IPv6 literal 先擋
+        if let ipv4 = parseNumericIPv4(host) {
+            return isPublicIPv4(ipv4)
+        }
+        if looksLikeNumericHost(host) { return false }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.count >= 2 else { return false }
+        for label in labels {
+            guard !label.isEmpty, label.count <= 63,
+                  label.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" }),
+                  !label.hasPrefix("-"), !label.hasSuffix("-") else { return false }
+        }
+        guard let tld = labels.last, !tld.allSatisfy({ $0.isNumber }) else { return false }
         return true
     }
 
-    static func fetch(_ url: URL) async -> LinkPreviewData {
-        guard isAllowed(url) else {
-            return LinkPreviewData(title: url.host ?? url.absoluteString, imageURL: nil)
+    /// 主機名解析後全部位址都必須是公開 IP,才准連線。
+    /// 已知殘餘風險:檢查與實際連線是兩次 DNS 解析,擋不住
+    /// DNS rebinding 的 TOCTOU (攻擊者域名第二次解析回內網);
+    /// URLSession 無法釘住 IP 又保留 TLS SNI/憑證驗證。
+    static func isAllowedResolved(_ url: URL) async -> Bool {
+        guard isAllowed(url), var host = url.host?.lowercased() else { return false }
+        if host.hasSuffix(".") { host.removeLast() }
+        if host.contains(":") || parseNumericIPv4(host) != nil {
+            return true // IP literal 已在 isAllowed 檢查過
         }
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: resolvesOnlyToPublicAddresses(host))
+            }
+        }
+    }
+
+    private static func resolvesOnlyToPublicAddresses(_ host: String) -> Bool {
+        var hints = addrinfo()
+        hints.ai_family = AF_UNSPEC
+        hints.ai_socktype = SOCK_STREAM
+        var results: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(host, "443", &hints, &results) == 0,
+              let first = results else { return false }
+        defer { freeaddrinfo(first) }
+        var sawAddress = false
+        var current: UnsafeMutablePointer<addrinfo>? = first
+        while let info = current {
+            defer { current = info.pointee.ai_next }
+            guard let sockaddr = info.pointee.ai_addr else { continue }
+            switch Int32(sockaddr.pointee.sa_family) {
+            case AF_INET:
+                sawAddress = true
+                let address = sockaddr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
+                    UInt32(bigEndian: $0.pointee.sin_addr.s_addr)
+                }
+                guard isPublicIPv4(address) else { return false }
+            case AF_INET6:
+                sawAddress = true
+                var sin6 = sockaddr.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) {
+                    $0.pointee
+                }
+                let bytes = withUnsafeBytes(of: &sin6.sin6_addr) { Array($0) }
+                guard isPublicIPv6(bytes) else { return false }
+            default:
+                continue
+            }
+        }
+        return sawAddress
+    }
+
+    /// 解析 inet_aton 接受的 IPv4 寫法:1~4 段,每段可為十進位、
+    /// 0x 十六進位、0 開頭八進位 (2130706433、0x7f000001、
+    /// 0177.0.0.1、127.1 全都是 127.0.0.1)。非數字形式回傳 nil。
+    static func parseNumericIPv4(_ host: String) -> UInt32? {
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard (1...4).contains(parts.count) else { return nil }
+        var values: [UInt64] = []
+        for part in parts {
+            guard let value = parseNumericPart(part) else { return nil }
+            values.append(value)
+        }
+        for value in values.dropLast() {
+            guard value <= 255 else { return nil }
+        }
+        let lastBits = 8 * (5 - values.count)
+        guard let last = values.last, last < (UInt64(1) << lastBits) else { return nil }
+        var address: UInt32 = 0
+        for (index, value) in values.dropLast().enumerated() {
+            address |= UInt32(value) << (24 - 8 * index)
+        }
+        address |= UInt32(last)
+        return address
+    }
+
+    private static func parseNumericPart(_ part: Substring) -> UInt64? {
+        guard !part.isEmpty else { return nil }
+        let text = String(part)
+        if text.hasPrefix("0x") || text.hasPrefix("0X") {
+            let digits = text.dropFirst(2)
+            guard !digits.isEmpty, digits.allSatisfy({ $0.isHexDigit }) else { return nil }
+            return UInt64(digits, radix: 16)
+        }
+        guard text.allSatisfy({ $0.isNumber }) else { return nil }
+        if text.count > 1 && text.hasPrefix("0") {
+            guard text.allSatisfy({ ("0"..."7").contains($0) }) else { return nil }
+            return UInt64(text, radix: 8)
+        }
+        return UInt64(text, radix: 10)
+    }
+
+    /// 全部標籤都是數字/0x 形式卻解析失敗 (999.1.1.1、08.0.0.1):
+    /// 當成可疑 IP 寫法直接擋,不送去 DNS 解析。
+    private static func looksLikeNumericHost(_ host: String) -> Bool {
+        host.split(separator: ".", omittingEmptySubsequences: false).allSatisfy { part in
+            !part.isEmpty && (part.allSatisfy { $0.isNumber }
+                || part.lowercased().hasPrefix("0x"))
+        }
+    }
+
+    static func isPublicIPv4(_ address: UInt32) -> Bool {
+        let a = UInt8(address >> 24)
+        let b = UInt8((address >> 16) & 0xFF)
+        let c = UInt8((address >> 8) & 0xFF)
+        switch a {
+        case 0, 10, 127:
+            return false
+        case 100:
+            return !(64...127).contains(b) // CGNAT 100.64/10
+        case 169:
+            return b != 254 // link-local
+        case 172:
+            return !(16...31).contains(b)
+        case 192:
+            if b == 168 { return false }
+            if b == 0 { return c != 0 && c != 2 } // 192.0.0.0/24、TEST-NET-1
+            if b == 88 { return c != 99 } // 6to4 relay (已棄用)
+            return true
+        case 198:
+            if (18...19).contains(b) { return false } // benchmark
+            if b == 51 { return c != 100 } // TEST-NET-2
+            return true
+        case 203:
+            if b == 0 { return c != 113 } // TEST-NET-3
+            return true
+        case 224...255:
+            return false // multicast、保留、broadcast
+        default:
+            return true
+        }
+    }
+
+    private static func ipv6Bytes(_ host: String) -> [UInt8]? {
+        var address = in6_addr()
+        let result = host.withCString { inet_pton(AF_INET6, $0, &address) }
+        guard result == 1 else { return nil }
+        return withUnsafeBytes(of: &address) { Array($0) }
+    }
+
+    static func isPublicIPv6(_ bytes: [UInt8]) -> Bool {
+        guard bytes.count == 16 else { return false }
+        if bytes.allSatisfy({ $0 == 0 }) { return false } // ::
+        if bytes[..<15].allSatisfy({ $0 == 0 }) && bytes[15] == 1 { return false } // ::1
+        if bytes[0] == 0xFF { return false } // multicast
+        if bytes[0] & 0xFE == 0xFC { return false } // ULA fc00::/7
+        if bytes[0] == 0xFE && bytes[1] & 0xC0 == 0x80 { return false } // link-local fe80::/10
+        if bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0x0D && bytes[3] == 0xB8 {
+            return false // 文件範例 2001:db8::/32
+        }
+        // IPv4-mapped ::ffff:a.b.c.d 與 NAT64 64:ff9b::/96:檢查內嵌 IPv4
+        let mapped = bytes[..<10].allSatisfy({ $0 == 0 })
+            && bytes[10] == 0xFF && bytes[11] == 0xFF
+        let nat64 = bytes[0] == 0x00 && bytes[1] == 0x64
+            && bytes[2] == 0xFF && bytes[3] == 0x9B
+            && bytes[4..<12].allSatisfy({ $0 == 0 })
+        if mapped || nat64 {
+            let ipv4 = (UInt32(bytes[12]) << 24) | (UInt32(bytes[13]) << 16)
+                | (UInt32(bytes[14]) << 8) | UInt32(bytes[15])
+            return isPublicIPv4(ipv4)
+        }
+        // 6to4 / Teredo 轉換前綴可內嵌任意 IPv4,直接擋
+        if bytes[0] == 0x20 && bytes[1] == 0x02 { return false }
+        if bytes[0] == 0x20 && bytes[1] == 0x01 && bytes[2] == 0 && bytes[3] == 0 {
+            return false
+        }
+        return true
+    }
+
+    // MARK: 下載 (串流上限 + redirect 逐跳檢查)
+
+    private static func download(
+        _ url: URL, maxBytes: Int
+    ) async -> (Data, HTTPURLResponse)? {
+        guard await isAllowedResolved(url) else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 10
+        request.setValue(
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+            forHTTPHeaderField: "User-Agent"
+        )
+        guard let (data, response) = try? await LinkPreviewFetcher(
+            maxBytes: maxBytes
+        ).fetch(request), response.statusCode == 200 else { return nil }
+        return (data, response)
+    }
+
+    private static func downloadImage(_ url: URL) async -> Data? {
+        guard let (data, response) = await download(url, maxBytes: maxImageBytes),
+              response.mimeType == nil
+                || (response.mimeType ?? "").hasPrefix("image/"),
+              UIImage(data: data) != nil else { return nil }
+        return data
+    }
+
+    static func fetch(_ url: URL) async -> LinkPreviewData {
+        var result = LinkPreviewData(title: url.host ?? url.absoluteString, imageData: nil)
+        guard isAllowed(url) else { return result }
         if let cached = cache[url.absoluteString] {
             return cached
         }
-        var result = LinkPreviewData(title: url.host ?? url.absoluteString, imageURL: nil)
 
         // Instagram 先試 oEmbed，拿不到再抓網頁
-        if let host = url.host, host.contains("instagram.com") {
+        if let host = url.host?.lowercased(),
+           host == "instagram.com" || host.hasSuffix(".instagram.com") {
             if let oembed = await fetchInstagramOEmbed(url) {
                 result = oembed
                 cache[url.absoluteString] = result
@@ -1412,14 +1855,7 @@ enum LinkPreviewService {
             }
         }
 
-        var request = URLRequest(url: url)
-        request.setValue(
-            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
-            forHTTPHeaderField: "User-Agent"
-        )
-        request.timeoutInterval = 10
-        if let (data, _) = try? await URLSession.shared.data(for: request),
-           data.count <= 2 * 1024 * 1024,
+        if let (data, _) = await download(url, maxBytes: maxHTMLBytes),
            let html = String(data: data, encoding: .utf8) {
             if let title = metaContent(html, property: "og:title")
                 ?? metaContent(html, property: "twitter:title")
@@ -1427,10 +1863,13 @@ enum LinkPreviewService {
                 result.title = title
             }
             if let image = metaContent(html, property: "og:image")
-                ?? metaContent(html, property: "twitter:image") {
-                result.imageURL = URL(string: image, relativeTo: url)?.absoluteURL
+                ?? metaContent(html, property: "twitter:image"),
+               let imageURL = URL(string: image, relativeTo: url)?.absoluteURL {
+                // og:image 一樣要過 SSRF 檢查與大小上限才下載
+                result.imageData = await downloadImage(imageURL)
             }
         }
+        if cache.count > 100 { cache.removeAll() }
         cache[url.absoluteString] = result
         return result
     }
@@ -1439,16 +1878,18 @@ enum LinkPreviewService {
         var components = URLComponents(string: "https://api.instagram.com/oembed/")
         components?.queryItems = [URLQueryItem(name: "url", value: url.absoluteString)]
         guard let oembedURL = components?.url,
-              let (data, response) = try? await URLSession.shared.data(from: oembedURL),
-              (response as? HTTPURLResponse)?.statusCode == 200,
+              let (data, _) = await download(oembedURL, maxBytes: maxOEmbedBytes),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return nil
         }
         let title = (json["title"] as? String)
             ?? (json["author_name"] as? String)
             ?? "Instagram"
-        let image = (json["thumbnail_url"] as? String).flatMap { URL(string: $0) }
-        return LinkPreviewData(title: title, imageURL: image)
+        var imageData: Data?
+        if let image = (json["thumbnail_url"] as? String).flatMap({ URL(string: $0) }) {
+            imageData = await downloadImage(image)
+        }
+        return LinkPreviewData(title: title, imageData: imageData)
     }
 
     private static func metaContent(_ html: String, property: String) -> String? {
@@ -1487,6 +1928,107 @@ enum LinkPreviewService {
             .replacingOccurrences(of: "&#39;", with: "'")
             .replacingOccurrences(of: "&lt;", with: "<")
             .replacingOccurrences(of: "&gt;", with: ">")
+    }
+}
+
+/// 串流下載:超過大小上限立刻取消,不先把整個 body 下載完才檢查。
+/// 每一跳 redirect 都重新做 SSRF 檢查 (含 DNS 解析);不帶
+/// cookie/憑證 (ephemeral session)。
+private final class LinkPreviewFetcher: NSObject, URLSessionDataDelegate {
+    private let maxBytes: Int
+    private var data = Data()
+    private var response: HTTPURLResponse?
+    private var redirectCount = 0
+    private var continuation: CheckedContinuation<(Data, HTTPURLResponse), Error>?
+    private var session: URLSession?
+
+    init(maxBytes: Int) {
+        self.maxBytes = maxBytes
+    }
+
+    func fetch(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        try await withCheckedThrowingContinuation { continuation in
+            self.continuation = continuation
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.timeoutIntervalForRequest = 10
+            configuration.timeoutIntervalForResource = 20
+            configuration.waitsForConnectivity = false
+            configuration.httpCookieStorage = nil
+            configuration.urlCredentialStorage = nil
+            let session = URLSession(
+                configuration: configuration, delegate: self, delegateQueue: nil
+            )
+            self.session = session
+            session.dataTask(with: request).resume()
+        }
+    }
+
+    private func finish(_ result: Result<(Data, HTTPURLResponse), Error>) {
+        guard let continuation else { return }
+        self.continuation = nil
+        session?.invalidateAndCancel()
+        session = nil
+        continuation.resume(with: result)
+    }
+
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        redirectCount += 1
+        guard redirectCount <= 5, let url = request.url,
+              LinkPreviewService.isAllowed(url) else {
+            completionHandler(nil)
+            return
+        }
+        Task {
+            let allowed = await LinkPreviewService.isAllowedResolved(url)
+            completionHandler(allowed ? request : nil)
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession, dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        guard let http = response as? HTTPURLResponse else {
+            completionHandler(.cancel)
+            finish(.failure(URLError(.badServerResponse)))
+            return
+        }
+        self.response = http
+        if response.expectedContentLength > Int64(maxBytes) {
+            completionHandler(.cancel)
+            finish(.failure(URLError(.dataLengthExceedsMaximum)))
+            return
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(
+        _ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data
+    ) {
+        self.data.append(data)
+        if self.data.count > maxBytes {
+            dataTask.cancel()
+            finish(.failure(URLError(.dataLengthExceedsMaximum)))
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask,
+        didCompleteWithError error: Error?
+    ) {
+        if let error {
+            finish(.failure(error))
+        } else if let response {
+            finish(.success((data, response)))
+        } else {
+            finish(.failure(URLError(.badServerResponse)))
+        }
     }
 }
 
@@ -1533,16 +2075,13 @@ struct LinkPreviewCard: View {
     var body: some View {
         Link(destination: url) {
             HStack(spacing: 12) {
-                if let imageURL = preview?.imageURL {
-                    AsyncImage(url: imageURL) { image in
-                        image
-                            .resizable()
-                            .scaledToFill()
-                    } placeholder: {
-                        Theme.cream
-                    }
-                    .frame(width: 72, height: 72)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                if let imageData = preview?.imageData,
+                   let uiImage = UIImage(data: imageData) {
+                    Image(uiImage: uiImage)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 72, height: 72)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
                 } else {
                     Image(systemName: "link")
                         .font(.title3)
@@ -1574,56 +2113,34 @@ struct LinkPreviewCard: View {
 // MARK: - 保險箱（我的記事裡的密碼記事本）
 
 struct VaultView: View {
+    // 上鎖由外層 LockGateView(feature: .vault) 負責:離開/切換 App
+    // 就重新上鎖,內容不進 view hierarchy,預覽看不到。這裡只放內容。
     @StateObject private var store = NotesStore(key: "noah.vault.v1", presets: [])
-    @State private var unlocked = false
+    @ObservedObject private var lockStore = LockSettingsStore.shared
     @State private var showingChangePIN = false
-    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Group {
-            if !unlocked {
-                DiaryLockView(pinStore: VaultPIN, name: "保險箱") {
-                    unlocked = true
-                }
+            if store.isLoadFailed {
+                // 保險箱解不開:顯示復原提示,不覆蓋原始密文
+                SecureLoadRecoveryView(name: "保險箱")
             } else {
-                List {
-                    ForEach(store.notes) { note in
-                        NavigationLink {
-                            NoteEditorView(note: binding(for: note))
-                        } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(note.title.isEmpty ? "未命名記事" : note.title)
-                                    .font(.subheadline.bold())
-                                    .foregroundStyle(Theme.pink)
-                                if !note.body.isEmpty {
-                                    Text(note.body)
-                                        .font(.footnote)
-                                        .foregroundStyle(Theme.pink)
-                                        .lineLimit(2)
-                                }
-                            }
-                        }
-                        .listRowBackground(Theme.cream)
-                    }
-                    .onDelete { offsets in
-                        store.notes.remove(atOffsets: offsets)
-                    }
-                }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
+                vaultList
             }
         }
         .creamPage(title: "保險箱")
         .toolbar {
-            if unlocked {
-                ToolbarItem(placement: .topBarTrailing) {
-                    HStack(spacing: 16) {
+            ToolbarItem(placement: .topBarTrailing) {
+                HStack(spacing: 16) {
+                    if lockStore.hasPIN(for: .vault) {
                         Button {
                             showingChangePIN = true
                         } label: {
                             Image(systemName: "key")
                                 .foregroundStyle(Theme.pink)
                         }
+                    }
+                    if !store.isLoadFailed {
                         Button {
                             store.notes.insert(NoteItem(title: "", body: ""), at: 0)
                         } label: {
@@ -1635,16 +2152,48 @@ struct VaultView: View {
             }
         }
         .sheet(isPresented: $showingChangePIN) {
-            ChangePINView(pinStore: VaultPIN, name: "保險箱")
-        }
-        .onDisappear {
-            unlocked = false
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .background && !DiaryLockState.shared.isAuthenticating {
-                unlocked = false
+            NavigationStack {
+                LockChangePINView(
+                    feature: .vault,
+                    onComplete: { showingChangePIN = false },
+                    onCancel: { showingChangePIN = false }
+                )
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { showingChangePIN = false }
+                            .foregroundStyle(Theme.pink)
+                    }
+                }
             }
         }
+    }
+
+    private var vaultList: some View {
+        List {
+            ForEach(store.notes) { note in
+                NavigationLink {
+                    NoteEditorView(note: binding(for: note))
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(note.title.isEmpty ? "未命名記事" : note.title)
+                            .font(.subheadline.bold())
+                            .foregroundStyle(Theme.pink)
+                        if !note.body.isEmpty {
+                            Text(note.body)
+                                .font(.footnote)
+                                .foregroundStyle(Theme.pink)
+                                .lineLimit(2)
+                        }
+                    }
+                }
+                .listRowBackground(Theme.cream)
+            }
+            .onDelete { offsets in
+                store.notes.remove(atOffsets: offsets)
+            }
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
     }
 
     private func binding(for note: NoteItem) -> Binding<NoteItem> {
@@ -2403,12 +2952,14 @@ struct PINStore {
               let stored = UserDefaults.standard.string(forKey: hashKey) else { return false }
         var ok = false
         if let salt = Data(base64Encoded: saltString), salt.count == 16,
-           let storedData = Data(base64Encoded: stored) {
+           let storedData = Data(base64Encoded: stored), storedData.count == 32 {
             ok = Self.constantTimeEqual(Self.derive(pin, salt: salt), storedData)
-        } else {
-            // 舊版 SHA256 格式：驗證通過就升級成慢速衍生
-            ok = Self.digest(pin + saltString) == stored
-            if ok { set(pin); return true }
+        }
+        if !ok, Self.digest(pin + saltString) == stored {
+            // 舊版 SHA256 格式(舊 salt 也可能剛好是 16 bytes 的 base64,
+            // 不能只靠格式判斷):驗證通過就升級成慢速衍生
+            set(pin)
+            return true
         }
         if ok {
             UserDefaults.standard.removeObject(forKey: failKey)
@@ -2421,6 +2972,33 @@ struct PINStore {
             }
         }
         return ok
+    }
+
+    /// 無副作用驗證:只比對,不計失敗次數、不改寫儲存。
+    /// 新鎖定系統逐字輸入時用這個(舊 verify 每呼叫一次就計一次失敗,
+    /// 逐字呼叫會把打對的人也計進去);失敗限制改由 PINAttemptLimiter 管。
+    func matches(_ pin: String) -> Bool {
+        guard let saltString = UserDefaults.standard.string(forKey: saltKey),
+              let stored = UserDefaults.standard.string(forKey: hashKey)
+        else { return false }
+        if let salt = Data(base64Encoded: saltString), salt.count == 16,
+           let storedData = Data(base64Encoded: stored), storedData.count == 32 {
+            return Self.constantTimeEqual(Self.derive(pin, salt: salt), storedData)
+        }
+        // 更早的 SHA256 格式:只比對,不在這裡升級改寫。
+        return Self.digest(pin + saltString) == stored
+    }
+
+    /// 舊格式與新 PINHashRecord 同為 PBKDF2-HMAC-SHA256(salt 16 bytes、
+    /// hash 32 bytes、120000 次),可無損轉成新紀錄,同一組 PIN 照常驗證,
+    /// 不改寫舊 key。更早的 SHA256 格式轉不了,回傳 nil 改走 matches。
+    var convertedRecord: PINHashRecord? {
+        guard let saltString = UserDefaults.standard.string(forKey: saltKey),
+              let stored = UserDefaults.standard.string(forKey: hashKey),
+              let salt = Data(base64Encoded: saltString), salt.count == 16,
+              let hash = Data(base64Encoded: stored), hash.count == 32
+        else { return nil }
+        return PINHashRecord(salt: salt, hash: hash, iterations: 120_000)
     }
 
     static func derive(_ pin: String, salt: Data) -> Data {
@@ -2452,228 +3030,9 @@ struct PINStore {
 let DiaryPIN = PINStore(hashKey: "noah.diary.pin.hash", saltKey: "noah.diary.pin.salt")
 let VaultPIN = PINStore(hashKey: "noah.vault.pin.hash", saltKey: "noah.vault.pin.salt")
 
-struct DiaryLockView: View {
-    var pinStore: PINStore = DiaryPIN
-    var name: String = "今日片段"
-    let onUnlock: () -> Void
-    @State private var pin = ""
-    @State private var confirmPIN = ""
-    @State private var message = ""
-    @State private var showPINEntry = false
-    @State private var triedFaceID = false
-    @FocusState private var pinFocused: Bool
-
-    private var isSetup: Bool { !pinStore.hasPIN }
-
-    var body: some View {
-        ZStack {
-            Theme.cream.ignoresSafeArea()
-            VStack(spacing: 20) {
-            Image(systemName: "lock.fill")
-                .font(.system(size: 44))
-                .foregroundStyle(Theme.pink)
-
-            if isSetup || showPINEntry {
-                Text(isSetup ? "第一次使用，先設定\(name)密碼" : "輸入\(name)密碼")
-                    .font(.subheadline.bold())
-                    .foregroundStyle(Theme.pink)
-
-                if isSetup {
-                    Text("自己另外設一組，至少 4 個數字。之後也可以用 Face ID 解鎖。")
-                        .font(.footnote)
-                        .foregroundStyle(Theme.pink)
-                        .multilineTextAlignment(.center)
-                }
-
-                SecureField("", text: $pin, prompt: Text("\(name)密碼").foregroundStyle(Theme.pink))
-                    .keyboardType(.numberPad)
-                    .font(.headline)
-                    .foregroundStyle(Theme.pink)
-                    .multilineTextAlignment(.center)
-                    .padding()
-                    .pinkBorderBox()
-                    .focused($pinFocused)
-                    .onChange(of: pin) { _, newValue in
-                        // 輸入正確密碼就自動解鎖，不用按按鈕
-                        if !isSetup {
-                            if pinStore.lockoutRemaining > 0 {
-                                message = "試太多次了，等 \(pinStore.lockoutRemaining) 秒再試"
-                            } else if pinStore.verify(newValue) {
-                                onUnlock()
-                            }
-                        }
-                    }
-
-                if isSetup {
-                    SecureField("", text: $confirmPIN, prompt: Text("再輸入一次").foregroundStyle(Theme.pink))
-                        .keyboardType(.numberPad)
-                        .font(.headline)
-                        .foregroundStyle(Theme.pink)
-                        .multilineTextAlignment(.center)
-                        .padding()
-                        .pinkBorderBox()
-
-                    if !message.isEmpty {
-                        Text(message)
-                            .font(.footnote)
-                            .foregroundStyle(Theme.pink)
-                    }
-
-                    Button {
-                        submitSetup()
-                    } label: {
-                        PinkButtonLabel(title: "設定密碼並進入\(name)", systemImage: "lock.open")
-                    }
-                } else {
-                    Button {
-                        showPINEntry = false
-                        pin = ""
-                        authenticateWithFaceID()
-                    } label: {
-                        Label("用 Face ID 解鎖", systemImage: "faceid")
-                            .font(.subheadline.bold())
-                            .foregroundStyle(Theme.pink)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
-                            .pinkBorderBox()
-                    }
-                }
-            }
-
-            Spacer()
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding()
-            .padding(.top, 40)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Theme.cream.ignoresSafeArea())
-        .keyboardDismissToolbar()
-        .onAppear {
-            // 一進日記先跳 Face ID，辨識不了、點「輸入日記密碼」才出現密碼畫面
-            if !isSetup && !triedFaceID {
-                triedFaceID = true
-                authenticateWithFaceID()
-            }
-        }
-    }
-
-    private func submitSetup() {
-        guard pin.count >= 4 else {
-            message = "密碼至少要 4 個數字"
-            return
-        }
-        guard pin == confirmPIN else {
-            message = "兩次輸入不一樣，再試一次"
-            return
-        }
-        pinStore.set(pin)
-        onUnlock()
-    }
-
-    private func authenticateWithFaceID() {
-        let context = LAContext()
-        context.localizedFallbackTitle = "輸入\(name)密碼"
-        var error: NSError?
-        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error) else {
-            showPINEntry = true
-            pinFocused = true
-            return
-        }
-        DiaryLockState.shared.isAuthenticating = true
-        context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: "解鎖\(name)") { success, _ in
-            DispatchQueue.main.async {
-                if success {
-                    onUnlock()
-                    // 遮罩晚一點再恢復，避免解鎖後還停在鎖定畫面等
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-                        DiaryLockState.shared.isAuthenticating = false
-                    }
-                } else {
-                    DiaryLockState.shared.isAuthenticating = false
-                    // 辨識失敗或點了「輸入日記密碼」，才顯示密碼畫面
-                    showPINEntry = true
-                    pinFocused = true
-                }
-            }
-        }
-    }
-}
-
 final class DiaryLockState: ObservableObject {
     static let shared = DiaryLockState()
     @Published var isAuthenticating = false
-}
-
-struct ChangePINView: View {
-    var pinStore: PINStore = DiaryPIN
-    var name: String = "今日片段"
-    @Environment(\.dismiss) private var dismiss
-    @State private var oldPIN = ""
-    @State private var pin = ""
-    @State private var confirmPIN = ""
-    @State private var message = ""
-
-    var body: some View {
-        VStack(spacing: 20) {
-            PageTitle(title: "更換\(name)密碼")
-                .font(.headline)
-
-            SecureField("先輸入舊密碼", text: $oldPIN)
-                .keyboardType(.numberPad)
-                .font(.headline)
-                .foregroundStyle(Theme.pink)
-                .multilineTextAlignment(.center)
-                .padding()
-                .pinkBorderBox()
-
-            SecureField("新密碼，至少 4 個數字", text: $pin)
-                .keyboardType(.numberPad)
-                .font(.headline)
-                .foregroundStyle(Theme.pink)
-                .multilineTextAlignment(.center)
-                .padding()
-                .pinkBorderBox()
-
-            SecureField("再輸入一次", text: $confirmPIN)
-                .keyboardType(.numberPad)
-                .font(.headline)
-                .foregroundStyle(Theme.pink)
-                .multilineTextAlignment(.center)
-                .padding()
-                .pinkBorderBox()
-
-            if !message.isEmpty {
-                Text(message)
-                    .font(.footnote)
-                    .foregroundStyle(Theme.pink)
-            }
-
-            Button {
-                guard pinStore.verify(oldPIN) else {
-                    message = "舊密碼不對"
-                    return
-                }
-                guard pin.count >= 4 else {
-                    message = "密碼至少要 4 個數字"
-                    return
-                }
-                guard pin == confirmPIN else {
-                    message = "兩次輸入不一樣，再試一次"
-                    return
-                }
-                pinStore.set(pin)
-                dismiss()
-            } label: {
-                PinkButtonLabel(title: "儲存新密碼", systemImage: "checkmark")
-            }
-
-            Spacer()
-        }
-        .padding()
-        .padding(.top, 40)
-        .background(Theme.cream.ignoresSafeArea())
-    }
 }
 
 // MARK: - 日記
@@ -2701,8 +3060,15 @@ struct DiaryEntry: Identifiable, Codable {
         title = try container.decodeIfPresent(String.self, forKey: .title) ?? ""
         body = try container.decodeIfPresent(String.self, forKey: .body) ?? ""
         firstTypedAt = try container.decodeIfPresent(Date.self, forKey: .firstTypedAt)
-        imageFiles = try container.decodeIfPresent([String].self, forKey: .imageFiles) ?? []
-        liveVideoFiles = try container.decodeIfPresent([String: String].self, forKey: .liveVideoFiles) ?? [:]
+        // 檔名只接受安全的單一檔名 (無路徑成分、副檔名白名單),
+        // 拒絕備份/資料裡植入的 ../ 路徑穿越字串
+        imageFiles = (try container.decodeIfPresent([String].self, forKey: .imageFiles) ?? [])
+            .filter { BackupImportGuard.isExactSafeEmbeddedFileName($0) }
+        liveVideoFiles = (try container.decodeIfPresent([String: String].self, forKey: .liveVideoFiles) ?? [:])
+            .filter {
+                BackupImportGuard.isExactSafeEmbeddedFileName($0.key)
+                    && BackupImportGuard.isExactSafeEmbeddedFileName($0.value)
+            }
     }
 }
 
@@ -2710,18 +3076,31 @@ final class DiaryStore: ObservableObject {
     @Published var entries: [DiaryEntry] = [] {
         didSet { save() }
     }
+    /// 日記資料存在但解不開 (或加密儲存失敗):停用儲存,原始
+    /// 密文保持不動,畫面顯示復原提示,不用範例內容覆蓋它。
+    @Published private(set) var isLoadFailed = false
 
     private let key = "noah.diary.v1"
     private var isLoading = false
 
     init() {
-        if let raw = UserDefaults.standard.data(forKey: key),
-           let data = (try? SecureStore.decrypt(raw)) ?? raw,
-           let decoded = try? JSONDecoder().decode([DiaryEntry].self, from: data) {
-            isLoading = true
-            entries = Self.mergedByDay(decoded)
-            isLoading = false
-        } else {
+        // 加密載入,舊明文只做一次性遷移,解不開 fail closed
+        switch SecureStore.loadEncryptedOrLegacyPlaintext(forKey: key, isValidPlaintext: {
+            (try? JSONDecoder().decode([DiaryEntry].self, from: $0)) != nil
+        }) {
+        case .loaded(let data), .migratedPlaintext(let data):
+            if let decoded = try? JSONDecoder().decode([DiaryEntry].self, from: data) {
+                isLoading = true
+                entries = Self.mergedByDay(decoded)
+                isLoading = false
+            } else {
+                isLoadFailed = true
+                entries = []
+            }
+        case .undecryptable:
+            isLoadFailed = true
+            entries = []
+        case .missing:
             entries = [
                 DiaryEntry(
                     title: "今天開始寫日記",
@@ -2779,15 +3158,15 @@ final class DiaryStore: ObservableObject {
     }
 
     private func save() {
-        guard !isLoading else { return }
-        if let data = try? JSONEncoder().encode(entries) {
-            // 日記加密儲存(AES-GCM，Keychain 金鑰)
-            if let sealed = try? SecureStore.encrypt(data) {
-                UserDefaults.standard.set(sealed, forKey: key)
-            } else {
-                UserDefaults.standard.set(data, forKey: key)
-            }
+        guard !isLoading, !isLoadFailed else { return }
+        guard let data = try? JSONEncoder().encode(entries) else { return }
+        // 日記加密儲存 (AES-GCM,Keychain 金鑰);加密失敗就停用
+        // 儲存 (fail closed),絕不退回明文寫入
+        guard let sealed = try? SecureStore.encrypt(data) else {
+            DispatchQueue.main.async { self.isLoadFailed = true }
+            return
         }
+        UserDefaults.standard.set(sealed, forKey: key)
     }
 }
 
@@ -2970,8 +3349,11 @@ struct SeasonBook: Identifiable, Equatable {
 }
 
 struct DiaryView: View {
+    // 上鎖由外層 LockGateView(feature: .diary) 負責:進去先 Face ID、
+    // 失敗點藍色「輸入今日片段密碼」才輸 PIN、輸對自動解鎖,離開或
+    // 切換 App 就重新上鎖且內容不進預覽。這裡只放內容。
     @StateObject private var store = DiaryStore()
-    @State private var unlocked = false
+    @ObservedObject private var lockStore = LockSettingsStore.shared
     @State private var selectedBook: SeasonBook?
     @State private var showingChangePIN = false
     @Environment(\.scenePhase) private var scenePhase
@@ -2982,10 +3364,9 @@ struct DiaryView: View {
 
     var body: some View {
         Group {
-            if !unlocked {
-                DiaryLockView {
-                    unlocked = true
-                }
+            if store.isLoadFailed {
+                // 日記解不開:顯示復原提示,不顯示範例、不覆蓋原始密文
+                SecureLoadRecoveryView(name: "日記")
             } else if let selectedBook {
                 DiaryBookView(store: store, book: selectedBook) {
                     self.selectedBook = nil
@@ -2997,9 +3378,9 @@ struct DiaryView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.cream.ignoresSafeArea())
         .creamPage(title: "今日片段")
-        .navigationBarBackButtonHidden(unlocked && selectedBook != nil)
+        .navigationBarBackButtonHidden(selectedBook != nil)
         .toolbar {
-            if unlocked && selectedBook == nil {
+            if selectedBook == nil && lockStore.hasPIN(for: .diary) {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         showingChangePIN = true
@@ -3011,15 +3392,25 @@ struct DiaryView: View {
             }
         }
         .sheet(isPresented: $showingChangePIN) {
-            ChangePINView()
+            NavigationStack {
+                LockChangePINView(
+                    feature: .diary,
+                    onComplete: { showingChangePIN = false },
+                    onCancel: { showingChangePIN = false }
+                )
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("取消") { showingChangePIN = false }
+                            .foregroundStyle(Theme.pink)
+                    }
+                }
+            }
         }
         .onDisappear {
-            unlocked = false
             selectedBook = nil
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background && !DiaryLockState.shared.isAuthenticating {
-                unlocked = false
+            if phase == .background {
                 selectedBook = nil
             }
         }
@@ -3494,6 +3885,173 @@ final class MilestoneStore: ObservableObject {
     }
 }
 
+// 紀念日要寫進哪個 Apple 行事曆。
+// 預設用專屬行事曆「諾雅方舟」:系統預設行事曆可能是家庭共享的,
+// 紀念日名稱會被家人看到。使用者可以在設定裡改選其他行事曆,
+// 或明知風險改回系統預設。只影響之後新增的紀念日,已同步的不搬移。
+enum MilestoneCalendarChoice {
+    static let dedicatedTitle = "諾雅方舟"
+    private static let modeKey = "noah.milestones.calendarMode"
+    private static let idKey = "noah.milestones.calendarID"
+    private static let dedicatedIDKey = "noah.milestones.dedicatedCalendarID"
+
+    // dedicated(預設) / default / custom
+    static var mode: String {
+        UserDefaults.standard.string(forKey: modeKey) ?? "dedicated"
+    }
+
+    static var customCalendarID: String? {
+        UserDefaults.standard.string(forKey: idKey)
+    }
+
+    static func setDedicated() {
+        UserDefaults.standard.set("dedicated", forKey: modeKey)
+    }
+
+    static func setDefault() {
+        UserDefaults.standard.set("default", forKey: modeKey)
+    }
+
+    static func setCustom(calendarID: String) {
+        UserDefaults.standard.set("custom", forKey: modeKey)
+        UserDefaults.standard.set(calendarID, forKey: idKey)
+    }
+
+    static func targetCalendar(in store: EKEventStore) -> EKCalendar? {
+        switch mode {
+        case "default":
+            return store.defaultCalendarForNewEvents
+        case "custom":
+            if let id = customCalendarID,
+               let chosen = store.calendar(withIdentifier: id),
+               chosen.allowsContentModifications {
+                return chosen
+            }
+            // 選過的行事曆被刪了:退回專屬行事曆,不退回可能共享的預設
+            return dedicatedCalendar(in: store) ?? store.defaultCalendarForNewEvents
+        default:
+            return dedicatedCalendar(in: store) ?? store.defaultCalendarForNewEvents
+        }
+    }
+
+    private static func dedicatedCalendar(in store: EKEventStore) -> EKCalendar? {
+        if let id = UserDefaults.standard.string(forKey: dedicatedIDKey),
+           let existing = store.calendar(withIdentifier: id),
+           existing.allowsContentModifications {
+            return existing
+        }
+        if let existing = store.calendars(for: .event).first(where: {
+            $0.title == dedicatedTitle && $0.allowsContentModifications
+        }) {
+            UserDefaults.standard.set(existing.calendarIdentifier, forKey: dedicatedIDKey)
+            return existing
+        }
+        let source = store.defaultCalendarForNewEvents?.source
+            ?? store.sources.first(where: { $0.sourceType == .local })
+            ?? store.sources.first
+        guard let source else { return nil }
+        let calendar = EKCalendar(for: .event, eventStore: store)
+        calendar.title = dedicatedTitle
+        calendar.source = source
+        calendar.cgColor = UIColor(red: 0.85, green: 0.42, blue: 0.51, alpha: 1).cgColor
+        do {
+            try store.saveCalendar(calendar, commit: true)
+            UserDefaults.standard.set(calendar.calendarIdentifier, forKey: dedicatedIDKey)
+            return calendar
+        } catch {
+            return nil
+        }
+    }
+}
+
+// 設定頁:紀念日行事曆選擇
+struct MilestoneCalendarSettingsView: View {
+    @State private var mode = MilestoneCalendarChoice.mode
+    @State private var calendars: [EKCalendar] = []
+    @State private var status = ""
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("紀念日和倒數日會同步到 Apple 行事曆。系統預設行事曆可能是家庭共享的,家人會看到紀念日名稱;建議用專屬行事曆「諾雅方舟」。改選只影響之後新增的紀念日,已經同步過去的不會搬移。")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.pink)
+
+                choiceRow(
+                    title: "專屬行事曆「諾雅方舟」(建議)",
+                    selected: mode == "dedicated"
+                ) {
+                    MilestoneCalendarChoice.setDedicated()
+                    mode = "dedicated"
+                    status = "之後新增的紀念日會寫進專屬行事曆"
+                }
+
+                choiceRow(
+                    title: "系統預設行事曆(可能是家庭共享)",
+                    selected: mode == "default"
+                ) {
+                    MilestoneCalendarChoice.setDefault()
+                    mode = "default"
+                    status = "之後新增的紀念日會寫進系統預設行事曆"
+                }
+
+                if !calendars.isEmpty {
+                    Text("或選一個現有的行事曆:")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(Theme.pink)
+                    ForEach(calendars, id: \.calendarIdentifier) { calendar in
+                        choiceRow(
+                            title: "\(calendar.title) (\(calendar.source.title))",
+                            selected: mode == "custom"
+                                && MilestoneCalendarChoice.customCalendarID == calendar.calendarIdentifier
+                        ) {
+                            MilestoneCalendarChoice.setCustom(calendarID: calendar.calendarIdentifier)
+                            mode = "custom"
+                            status = "之後新增的紀念日會寫進「\(calendar.title)」"
+                        }
+                    }
+                }
+
+                if !status.isEmpty {
+                    Text(status).font(.footnote).foregroundStyle(Theme.pink)
+                }
+                Spacer()
+            }
+            .padding()
+        }
+        .creamPage(title: "紀念日行事曆")
+        .task { await loadCalendars() }
+    }
+
+    private func choiceRow(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .foregroundStyle(Theme.pink)
+                Text(title)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.pink)
+                    .multilineTextAlignment(.leading)
+                Spacer()
+            }
+            .padding()
+            .pinkBorderBox()
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func loadCalendars() async {
+        let store = EKEventStore()
+        guard (try? await store.requestFullAccessToEvents()) == true else {
+            status = "還沒有行事曆權限,先到 iPhone 設定裡允許諾雅方舟讀寫行事曆"
+            return
+        }
+        calendars = store.calendars(for: .event)
+            .filter { $0.allowsContentModifications }
+            .sorted { $0.title < $1.title }
+    }
+}
+
 // 紀念日 / 倒數日三邊同步：日記 <-> 時光手帳行事曆 <-> Apple 行事曆
 // Apple 行事曆事件的備註帶標記，匯入時靠標記認回來
 enum MilestoneCalendarSync {
@@ -3577,7 +4135,10 @@ enum MilestoneCalendarSync {
             ?? item.eventIdentifier.flatMap { store.calendarItem(withIdentifier: $0) as? EKEvent }
         let event = existing ?? EKEvent(eventStore: store)
         if existing == nil {
-            event.calendar = store.defaultCalendarForNewEvents
+            // 新紀念日寫進使用者選的行事曆(預設專屬「諾雅方舟」,
+            // 不寫進可能是家庭共享的系統預設行事曆)
+            event.calendar = MilestoneCalendarChoice.targetCalendar(in: store)
+                ?? store.defaultCalendarForNewEvents
         }
         let start = Calendar.current.startOfDay(for: item.date)
         event.title = item.name
@@ -3998,6 +4559,10 @@ struct DiaryPageView: View {
 
     private func removeImage(_ file: String) {
         var entry = entryBinding.wrappedValue
+        // 配對影片一起刪,不留孤兒檔
+        if let video = entry.liveVideoFiles[file] {
+            DiaryImageFiles.delete(video)
+        }
         entry.imageFiles.removeAll { $0 == file }
         entry.liveVideoFiles[file] = nil
         store.upsert(entry)
@@ -4169,16 +4734,27 @@ enum DiaryImageFiles {
     static var directory: URL {
         let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let folder = base.appendingPathComponent("DiaryImages", isDirectory: true)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(
+            at: folder, withIntermediateDirectories: true,
+            attributes: [.protectionKey: FileProtectionType.complete]
+        )
         return folder
     }
 
+    /// 只接受安全的單一檔名:取 lastPathComponent 並檢查副檔名
+    /// 白名單 (BackupImportGuard),../ 之類路徑穿越永遠指不到
+    /// DiaryImages 目錄外。不合法的檔名回傳目錄內不存在的佔位
+    /// 路徑,讀取自然失敗、刪除也刪不到任何真檔案。
     static func url(for file: String) -> URL {
-        directory.appendingPathComponent(file)
+        guard let safe = BackupImportGuard.sanitizedEmbeddedFileName(file) else {
+            return directory.appendingPathComponent(".invalid-file")
+        }
+        return directory.appendingPathComponent(safe)
     }
 
     static func delete(_ file: String) {
-        try? FileManager.default.removeItem(at: url(for: file))
+        guard let safe = BackupImportGuard.sanitizedEmbeddedFileName(file) else { return }
+        try? FileManager.default.removeItem(at: directory.appendingPathComponent(safe))
     }
 }
 
@@ -4320,24 +4896,93 @@ struct DiaryPhotoPicker: UIViewControllerRepresentable {
                     completion(nil)
                     return
                 }
-                // 重新編碼 JPEG 移除 EXIF/GPS，並加密保護檔案
-                if let image = UIImage(contentsOfFile: imageURL.path),
-                   let jpeg = image.jpegData(compressionQuality: 0.92) {
-                    try? jpeg.write(to: imageURL, options: [.atomic, .completeFileProtection])
+                try? SecureStore.setCompleteFileProtection(at: imageURL)
+                // 重新編碼 JPEG 移除 EXIF/GPS,並以 completeFileProtection
+                // 寫入。重編碼或寫入失敗就刪掉原檔、整張不收
+                // (fail closed),不留下帶位置資訊的原始照片。
+                guard let image = UIImage(contentsOfFile: imageURL.path),
+                      let jpeg = image.jpegData(compressionQuality: 0.92),
+                      (try? jpeg.write(
+                          to: imageURL,
+                          options: [.atomic, .completeFileProtection]
+                      )) != nil else {
+                    try? FileManager.default.removeItem(at: imageURL)
+                    completion(nil)
+                    return
                 }
-                if let video = resources.first(where: { $0.type == .pairedVideo }) {
-                    let videoFile = "\(base).mov"
-                    let videoURL = DiaryImageFiles.url(for: videoFile)
-                    PHAssetResourceManager.default().writeData(
-                        for: video, toFile: videoURL, options: nil
-                    ) { videoError in
-                        completion((imageFile, videoError == nil ? videoFile : nil))
-                    }
-                } else {
+                guard let video = resources.first(where: { $0.type == .pairedVideo }) else {
                     completion((imageFile, nil))
+                    return
+                }
+                let videoFile = "\(base).mov"
+                let videoURL = DiaryImageFiles.url(for: videoFile)
+                PHAssetResourceManager.default().writeData(
+                    for: video, toFile: videoURL, options: nil
+                ) { videoError in
+                    guard videoError == nil else {
+                        try? FileManager.default.removeItem(at: videoURL)
+                        completion((imageFile, nil))
+                        return
+                    }
+                    try? SecureStore.setCompleteFileProtection(at: videoURL)
+                    // 影片先清除位置等 metadata 再留下;清不掉就只留照片
+                    stripVideoMetadata(at: videoURL) { success in
+                        completion((imageFile, success ? videoFile : nil))
+                    }
                 }
             }
         }
+
+        /// 用 AVAssetExportSession 重新輸出影片,只保留原況照片配對
+        /// 需要的 content identifier,移除位置/時間等 metadata,
+        /// 並設定 completeFileProtection。任一步失敗就刪掉影片
+        /// 回傳 false (只留照片),不留下帶位置資訊的原始影片。
+        private static func stripVideoMetadata(
+            at videoURL: URL, completion: @escaping (Bool) -> Void
+        ) {
+            let asset = AVURLAsset(url: videoURL)
+            Task {
+                let metadata = (try? await asset.load(.metadata)) ?? []
+                let kept = metadata.filter {
+                    $0.identifier == .quickTimeMetadataContentIdentifier
+                }
+                let preset = AVAssetExportSession.exportPresets(compatibleWith: asset)
+                    .contains(AVAssetExportPresetPassthrough)
+                    ? AVAssetExportPresetPassthrough
+                    : AVAssetExportPresetHighestQuality
+                guard let export = AVAssetExportSession(asset: asset, presetName: preset),
+                      export.supportedFileTypes.contains(.mov) else {
+                    try? FileManager.default.removeItem(at: videoURL)
+                    completion(false)
+                    return
+                }
+                let tempURL = videoURL.deletingLastPathComponent()
+                    .appendingPathComponent("\(UUID().uuidString).mov")
+                export.outputURL = tempURL
+                export.outputFileType = .mov
+                export.metadata = kept
+                export.shouldOptimizeForNetworkUse = false
+                export.exportAsynchronously {
+                    guard export.status == .completed else {
+                        try? FileManager.default.removeItem(at: tempURL)
+                        try? FileManager.default.removeItem(at: videoURL)
+                        completion(false)
+                        return
+                    }
+                    do {
+                        try FileManager.default.removeItem(at: videoURL)
+                        try FileManager.default.moveItem(at: tempURL, to: videoURL)
+                        try SecureStore.setCompleteFileProtection(at: videoURL)
+                        completion(true)
+                    } catch {
+                        try? FileManager.default.removeItem(at: tempURL)
+                        try? FileManager.default.removeItem(at: videoURL)
+                        completion(false)
+                    }
+                }
+            }
+        }
+
     }
 }
 
@@ -5553,7 +6198,9 @@ enum PeriodHealthSync {
                         type: type,
                         value: HKCategoryValueMenstrualFlow.unspecified.rawValue,
                         start: day,
-                        end: calendar.date(byAdding: .day, value: 1, to: day) ?? day
+                        end: calendar.date(byAdding: .day, value: 1, to: day) ?? day,
+                        // 標記是諾雅方舟自己寫的,刪除時只刪自己的
+                        metadata: ["noahArkPeriod": true]
                     ))
                 }
                 day = calendar.date(byAdding: .day, value: 1, to: day) ?? end.addingTimeInterval(86400)
@@ -5572,7 +6219,25 @@ enum PeriodHealthSync {
             to: calendar.startOfDay(for: record.endDate ?? record.startDate)
         ) ?? start
         let predicate = HKQuery.predicateForSamples(withStart: start, end: end)
-        try? await healthStore.deleteObjects(of: type, predicate: predicate)
+        // 只刪諾雅方舟自己寫進健康的紀錄:範圍內其他 App 或手動記的
+        // 經期紀錄不動(用 deleteObjects 會把範圍內全部刪掉)。
+        // 代價:紀錄原本來自其他 App 時,刪掉本機紀錄後下次同步可能再匯回來。
+        let samples: [HKCategorySample] = await withCheckedContinuation { continuation in
+            let query = HKSampleQuery(
+                sampleType: type, predicate: predicate,
+                limit: HKObjectQueryNoLimit, sortDescriptors: nil
+            ) { _, found, _ in
+                continuation.resume(returning: (found as? [HKCategorySample]) ?? [])
+            }
+            healthStore.execute(query)
+        }
+        let ownBundleID = Bundle.main.bundleIdentifier
+        let own = samples.filter { sample in
+            sample.sourceRevision.source.bundleIdentifier == ownBundleID
+                || (sample.metadata?["noahArkPeriod"] as? Bool) == true
+        }
+        guard !own.isEmpty else { return }
+        try? await healthStore.delete(own.map { $0 as HKObject })
     }
 }
 
@@ -5674,6 +6339,7 @@ struct CarrierView: View {
                     .resizable()
                     .scaledToFit()
                     .frame(maxWidth: .infinity, maxHeight: 220)
+                    .background(Color.white)
                     .clipShape(RoundedRectangle(cornerRadius: 16))
             } else {
                 VStack(spacing: 10) {

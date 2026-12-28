@@ -202,6 +202,69 @@ enum SecureStore {
         return try decrypt(combined)
     }
 
+    // MARK: 加密資料載入 (fail closed + 一次性明文遷移)
+
+    /// 載入本機加密資料的結果。呼叫端必須分辨「沒有資料」與
+    /// 「有資料但解不開」:後者絕不能用範例/空白內容覆蓋原始密文。
+    enum LoadOutcome {
+        /// 從來沒有存過這個 key,可以顯示範例或空白。
+        case missing
+        /// 正常解密成功。
+        case loaded(Data)
+        /// 舊版明文 JSON,已一次性遷移成加密儲存,回傳明文內容。
+        case migratedPlaintext(Data)
+        /// 有資料但解不開 (例如換手機後 Keychain 金鑰不同),
+        /// 或舊明文遷移加密失敗。原始 bytes 保持不動,
+        /// 呼叫端要停用儲存並顯示復原畫面 (fail closed)。
+        case undecryptable
+    }
+
+    /// 載入加密儲存的資料。舊版明文只接受一次:必須先通過呼叫端
+    /// 的格式驗證 (isValidPlaintext,例如能 decode 成預期型別),
+    /// 並成功重新加密寫回,才回傳內容;之後儲存的都是密文,
+    /// 明文退路就此移除。驗證或加密任一步失敗都回傳
+    /// .undecryptable,不回傳明文、也不覆寫原始資料。
+    static func loadEncryptedOrLegacyPlaintext(
+        forKey key: String,
+        defaults: UserDefaults = .standard,
+        isValidPlaintext: (Data) -> Bool
+    ) -> LoadOutcome {
+        guard let raw = defaults.data(forKey: key) else { return .missing }
+        if let plain = try? decrypt(raw) {
+            return .loaded(plain)
+        }
+        guard isValidPlaintext(raw), let sealed = try? encrypt(raw) else {
+            return .undecryptable
+        }
+        defaults.set(sealed, forKey: key)
+        return .migratedPlaintext(raw)
+    }
+
+    /// 是否為合法 JSON 容器 (array / object)。用來分辨舊版明文與
+    /// 解不開的密文:隨機密文字節幾乎不可能剛好是合法 JSON。
+    static func isValidJSONContainer(_ data: Data) -> Bool {
+        guard let object = try? JSONSerialization.jsonObject(with: data) else {
+            return false
+        }
+        return object is [Any] || object is [String: Any]
+    }
+
+    /// 備份匯出專用:把本機加密資料解密成明文,之後由備份碼加密
+    /// 保護。絕不能把本機 Keychain 金鑰的密文直接放進備份檔,
+    /// 那把金鑰只存在這支手機,換機還原會永遠解不開。
+    /// 舊版明文 JSON 原樣回傳 (匯出時一樣會被備份碼加密);
+    /// 解不開又不是明文就 throw,讓整個匯出失敗 (fail closed),
+    /// 不要產出一份還原不了的備份假裝成功。
+    static func decryptedForBackupExport(_ raw: Data) throws -> Data {
+        if let plain = try? decrypt(raw) {
+            return plain
+        }
+        if isValidJSONContainer(raw) {
+            return raw
+        }
+        throw SecureStoreError.invalidCiphertext
+    }
+
     // MARK: 隨機 bytes
 
     static func randomBytes(count: Int) throws -> Data {
@@ -399,6 +462,13 @@ enum BackupImportGuard {
     ]
     static let maxBackupFileBytes = 512 * 1024 * 1024
     static let maxEmbeddedFileBytes = 200 * 1024 * 1024
+    /// 內嵌檔案總量與數量上限,擋掉大量小檔案塞爆儲存空間。
+    static let maxTotalEmbeddedBytes = 512 * 1024 * 1024
+    static let maxEmbeddedFileCount = 5000
+    /// 單一 UserDefaults 資料值上限 (日記/記事 JSON 不該超過這個量級)。
+    static let maxDefaultsValueBytes = 64 * 1024 * 1024
+    /// 載具圖片上限。
+    static let maxCarrierImageBytes = 50 * 1024 * 1024
 
     /// UserDefaults key 裡只要出現這些片段就永遠不准匯入覆寫,
     /// 避免備份檔把 PIN hash / 鎖定設定換掉。
@@ -478,5 +548,43 @@ enum BackupImportGuard {
         guard allowedKeys.contains(key) else { return false }
         let lowered = key.lowercased()
         return !forbiddenDefaultsKeyFragments.contains { lowered.contains($0) }
+    }
+
+    /// 檔名本身是否就是安全的內嵌檔名 (沒有路徑成分、副檔名在
+    /// 白名單)。資料 decode 時用來拒絕 ../ 之類的路徑穿越字串,
+    /// 而不是默默把它們改寫成別的檔案。
+    static func isExactSafeEmbeddedFileName(_ raw: String) -> Bool {
+        sanitizedEmbeddedFileName(raw) == raw
+    }
+
+    /// 全部驗證備份內嵌檔案後才回傳,呼叫端驗證通過前不要寫入
+    /// 任何檔案:任一檔名含路徑成分/副檔名不在白名單、單檔或
+    /// 總量超限、數量超限、清洗後重名,一律 throw 讓整個匯入
+    /// 失敗,避免部分匯入。
+    static func validateEmbeddedFiles(
+        _ files: [String: Data]
+    ) throws -> [String: Data] {
+        guard files.count <= maxEmbeddedFileCount else {
+            throw SecureStoreError.fileTooLarge(files.count)
+        }
+        var totalBytes = 0
+        var validated: [String: Data] = [:]
+        for (name, data) in files {
+            guard let safe = sanitizedEmbeddedFileName(name), safe == name else {
+                throw SecureStoreError.invalidFileName(name)
+            }
+            guard isSizeAllowed(data.count, maxBytes: maxEmbeddedFileBytes) else {
+                throw SecureStoreError.fileTooLarge(data.count)
+            }
+            totalBytes += data.count
+            guard totalBytes <= maxTotalEmbeddedBytes else {
+                throw SecureStoreError.fileTooLarge(totalBytes)
+            }
+            guard validated[safe] == nil else {
+                throw SecureStoreError.invalidFileName(name)
+            }
+            validated[safe] = data
+        }
+        return validated
     }
 }

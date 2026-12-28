@@ -19,14 +19,23 @@ targets:
         CFBundleDisplayName: 諾雅方舟
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        # 加密出口申報(2026-12-27 查核):App 的加密全部來自 Apple
+        # 作業系統內建框架(CryptoKit AES-GCM、CommonCrypto PBKDF2、
+        # URLSession HTTPS),沒有自製演算法、沒有第三方加密函式庫。
+        # 依 Apple 官方文件「Complying with Encryption Export
+        # Regulations」,只用作業系統內建加密屬免文件(exempt),
+        # 所以 false 表示「沒有非豁免加密」,不是「沒有加密」。
+        # 這不是法律意見:正式上架前要再依當時規定重查一次,
+        # 之後若加入第三方加密函式庫或自製加密,必須改成 true 並
+        # 走 App Store Connect 的加密文件流程。
         ITSAppUsesNonExemptEncryption: false
         LSApplicationCategoryType: public.app-category.utilities
         NSSupportsLiveActivities: true
         NSPhotoLibraryAddUsageDescription: 用來把產生的鎖定畫面桌布儲存到照片
         NSPhotoLibraryUsageDescription: 整理相簿與從照片加入圖片到日記，包括原況照片。照片留在你的相簿，App 不儲存不上傳
         NSFaceIDUsageDescription: 用 Face ID 解鎖日記
-        NSCalendarsFullAccessUsageDescription: 讀寫你的行事曆，讓諾亞方舟和 Apple 行事曆雙向同步
-        NSRemindersFullAccessUsageDescription: 讀寫你的提醒事項，讓諾亞方舟和 Apple 提醒雙向同步
+        NSCalendarsFullAccessUsageDescription: 讀寫你的行事曆，讓諾雅方舟和 Apple 行事曆雙向同步
+        NSRemindersFullAccessUsageDescription: 讀寫你的提醒事項，讓諾雅方舟和 Apple 提醒雙向同步
         NSHealthShareUsageDescription: 讀取健康裡的經期紀錄，和姨媽來了雙向同步
         NSHealthUpdateUsageDescription: 把姨媽來了的經期紀錄寫回健康
         LSApplicationQueriesSchemes:

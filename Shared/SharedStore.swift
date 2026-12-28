@@ -4,7 +4,8 @@ import UIKit
 
 enum SharedStore {
     static let appGroupID = "group.tw.naicha.lockphoto"
-    private static let imageFileName = "lock-image.jpg"
+    private static let imageFileName = "lock-image.png"
+    private static let legacyImageFileName = "lock-image.jpg"
 
     /// AltStore rewrites the granted App Group id (appending the team id)
     /// and records the actual id in Info.plist under ALTAppGroups, on both
@@ -52,13 +53,25 @@ enum SharedStore {
             .appendingPathComponent(imageFileName)
     }
 
+    private static var legacySharedImageURL: URL? {
+        sharedImageURL?.deletingLastPathComponent()
+            .appendingPathComponent(legacyImageFileName)
+    }
+
+    private static var legacyLocalImageURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent(legacyImageFileName)
+    }
+
     /// Saves to the App Group container so the widget / Live Activity can read it.
     /// Returns false when the App Group is unavailable (for example, if signing
     /// stripped the entitlement), while still keeping a local copy for the app.
     @discardableResult
     static func save(_ image: UIImage) -> Bool {
         let resized = image.resized(maxDimension: 1400)
-        guard let data = resized.jpegData(compressionQuality: 0.92) else { return false }
+        // PNG keeps transparency. JPEG flattened transparent pixels to
+        // black, which made a cut-out barcode invisible on the card.
+        guard let data = resized.pngData() else { return false }
 
         try? data.write(to: localImageURL, options: .atomic)
 
@@ -75,7 +88,14 @@ enum SharedStore {
         if let sharedImageURL, let image = UIImage(contentsOfFile: sharedImageURL.path) {
             return image
         }
-        return UIImage(contentsOfFile: localImageURL.path)
+        if let image = UIImage(contentsOfFile: localImageURL.path) {
+            return image
+        }
+        if let legacySharedImageURL,
+           let image = UIImage(contentsOfFile: legacySharedImageURL.path) {
+            return image
+        }
+        return UIImage(contentsOfFile: legacyLocalImageURL.path)
     }
 }
 
@@ -85,7 +105,9 @@ extension UIImage {
         guard longest > maxDimension else { return self }
         let scale = maxDimension / longest
         let newSize = CGSize(width: size.width * scale, height: size.height * scale)
-        let renderer = UIGraphicsImageRenderer(size: newSize)
+        let format = UIGraphicsImageRendererFormat()
+        format.opaque = false
+        let renderer = UIGraphicsImageRenderer(size: newSize, format: format)
         return renderer.image { _ in
             draw(in: CGRect(origin: .zero, size: newSize))
         }

@@ -306,7 +306,6 @@ struct FirstLaunchPickerView: View {
             .padding(.bottom, 16)
         }
         .background(Theme.cream.ignoresSafeArea())
-        .preferredColorScheme(.light)
         .tint(Theme.pink)
     }
 

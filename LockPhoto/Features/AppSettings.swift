@@ -8,15 +8,15 @@ import UIKit
 //    套 .preferredColorScheme(...),並拿掉各頁 creamPage 裡寫死的 .light,
 //    不然選了深色也不會生效。project.yml 的 UIUserInterfaceStyle: Light
 //    也要拿掉或改掉,否則整個 App 被鎖在淺色。
-// 2. 更新提示:在 RootView 加 .updatePrompt(),App 打開時會自己查一次,
-//    有新版才跳提示,按「稍後再說」後同一個版本不再跳。
+// 2. 更新提示目前隱藏(TestFlight 連結未定):RootView 不掛 .updatePrompt(),
+//    設定頁也不放檢查更新入口。UpdateChecker / UpdatePromptView 外殼保留,
+//    之後連結確定再接回,不要先放死按鈕。
 // 3. 設定頁:在首頁或目錄放 NavigationLink 到 SettingsView()。
-// 4. 鎖定設定:LockSettingsView 目前不存在,SettingsView 裡先用 placeholder,
-//    之後把 placeholder 換成 LockSettingsView()。
+// 4. 鎖定設定:SettingsView 已接 LockSettingsView()(今日片段/保險箱/薪水計算)。
 // 5. 分享到 LINE:project.yml 的 LSApplicationQueriesSchemes 要加 "line",
 //    不然 canOpenURL 永遠回 false,會一直走系統分享。
 // 6. TestFlight 連結:UpdateChecker.testFlightURLString 目前留空待填,
-//    填了之後更新按鈕會優先跳 TestFlight,沒填就跳 App Store。
+//    在填入真連結並重新接上更新入口之前,使用者看不到任何更新按鈕。
 
 // MARK: - 外觀模式
 
@@ -338,10 +338,6 @@ struct SettingsView: View {
     @ObservedObject private var appearanceStore = AppearanceStore.shared
     @Environment(\.colorScheme) private var colorScheme
 
-    @State private var updateStatusText = ""
-    @State private var isCheckingUpdate = false
-    @State private var pendingUpdate: AppUpdateInfo?
-
     private var background: Color { colorScheme == .dark ? .black : Theme.cream }
 
     var body: some View {
@@ -349,8 +345,8 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 20) {
                 appearanceSection
                 lockSection
+                milestoneCalendarSection
                 carrierRefreshSection
-                updateSection
                 aboutSection
             }
             .padding()
@@ -366,9 +362,6 @@ struct SettingsView: View {
             }
         }
         .tint(Theme.pink)
-        .sheet(item: $pendingUpdate) { info in
-            UpdatePromptView(info: info)
-        }
     }
 
     private var appearanceSection: some View {
@@ -384,7 +377,7 @@ struct SettingsView: View {
             }
             .pickerStyle(.segmented)
 
-            Text("跟隨系統就是跟著 iPhone 的淺色/深色走。深色配色(貓咪奶茶)完成前,畫面仍以米白和粉色為主。")
+            Text("跟隨系統就是跟著 iPhone 的淺色/深色走。淺色是貓咪奶茶,深色是夜晚方舟。")
                 .font(.footnote)
                 .foregroundStyle(Theme.pink)
         }
@@ -392,14 +385,27 @@ struct SettingsView: View {
 
     private var lockSection: some View {
         sectionCard {
-            // LockSettingsView 目前不存在,先用 placeholder。
-            // 主代理整合時把 LockSettingsView() 換成 LockSettingsView()。
+            // 鎖定設定:今日片段、保險箱、薪水計算的開關與密碼方式。
             NavigationLink {
                 LockSettingsView()
             } label: {
                 settingsRow(title: "鎖定設定", systemImage: "lock.fill")
             }
             .buttonStyle(.plain)
+        }
+    }
+
+    private var milestoneCalendarSection: some View {
+        sectionCard {
+            NavigationLink {
+                MilestoneCalendarSettingsView()
+            } label: {
+                settingsRow(title: "紀念日行事曆", systemImage: "calendar")
+            }
+            .buttonStyle(.plain)
+            Text("紀念日同步到哪個 Apple 行事曆。預設用專屬行事曆,避免寫進家庭共享的行事曆。")
+                .font(.footnote)
+                .foregroundStyle(Theme.pink)
         }
     }
 
@@ -411,49 +417,9 @@ struct SettingsView: View {
                 settingsRow(title: "載具卡刷新", systemImage: "barcode.viewfinder")
             }
             .buttonStyle(.plain)
-            Text("伺服器推播、捷徑自動化、消失前通知,三種方式的開關和教學。")
+            Text("捷徑自動化、消失前通知,兩種方式的開關和教學。")
                 .font(.footnote)
                 .foregroundStyle(Theme.pink)
-        }
-    }
-
-    private var updateSection: some View {
-        sectionCard {
-            Label("更新", systemImage: "arrow.down.circle")
-                .font(.headline)
-                .foregroundStyle(Theme.pink)
-
-            Button {
-                Task { await checkForUpdateManually() }
-            } label: {
-                PinkButtonLabel(
-                    title: isCheckingUpdate ? "檢查中..." : "檢查更新",
-                    systemImage: "magnifyingglass"
-                )
-            }
-            .disabled(isCheckingUpdate)
-            .opacity(isCheckingUpdate ? 0.5 : 1)
-
-            if let testFlightURL = UpdateChecker.testFlightURL {
-                Button {
-                    UIApplication.shared.open(testFlightURL)
-                } label: {
-                    Text("開啟 TestFlight")
-                        .font(.headline.bold())
-                        .foregroundStyle(Theme.pink)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                        .overlay {
-                            Capsule().stroke(Theme.pink, lineWidth: 1.5)
-                        }
-                }
-            }
-
-            if !updateStatusText.isEmpty {
-                Text(updateStatusText)
-                    .font(.footnote)
-                    .foregroundStyle(Theme.pink)
-            }
         }
     }
 
@@ -468,27 +434,6 @@ struct SettingsView: View {
             Text("版本 \(UpdateChecker.currentVersion)(\(UpdateChecker.currentBuild))")
                 .font(.subheadline)
                 .foregroundStyle(Theme.pink)
-        }
-    }
-
-    // 手動檢查:有新版就跳提示(就算之前按過稍後再說也顯示),失敗就寫明原因。
-    @MainActor
-    private func checkForUpdateManually() async {
-        isCheckingUpdate = true
-        updateStatusText = ""
-        defer { isCheckingUpdate = false }
-
-        do {
-            if let info = try await UpdateChecker.checkForUpdate() {
-                updateStatusText = "有新版本 \(info.latestVersion)。"
-                pendingUpdate = info
-            } else {
-                updateStatusText = "已經是最新版(\(UpdateChecker.currentVersion))。"
-            }
-        } catch let error as UpdateCheckerError {
-            updateStatusText = error.localizedDescription
-        } catch {
-            updateStatusText = "檢查更新失敗,請確認網路後再試。"
         }
     }
 

@@ -5,10 +5,11 @@ import UserNotifications
 // MARK: - 載具卡刷新設定
 //
 // 載具卡(即時動態)放上鎖定畫面後最多留 4 小時,到期會自己消失。
-// 這裡提供三種互相獨立、可以自由同時開啟的刷新方式:
-// (a) 伺服器推播:同步伺服器還沒決定,尚未啟用,開關不能開,不假裝可用。
+// 這裡提供兩種互相獨立、可以自由同時開啟的刷新方式:
 // (b) 捷徑自動化:使用者自己在「捷徑」App 建 8 個每天的自動化,App 只能教學和打勾。
 // (c) 消失前通知:本地通知提醒,點通知或按鈕會打開 App 並重新放卡。
+// (a) 伺服器推播需要註冊同步伺服器,目前隱藏:設定頁不顯示、不留死開關,
+//     serverPushEnabled 欄位保留在設定資料裡(舊資料相容),之後啟用再接回。
 //
 // 主代理整合時要做的事:
 // 1. 在 LockPhotoApp 的 init() 裡呼叫 CarrierNotificationDelegate.install(),
@@ -21,7 +22,7 @@ import UserNotifications
 // MARK: - 設定資料
 
 struct CarrierRefreshSettings: Codable, Equatable {
-    // (a) 伺服器推播:伺服器尚未啟用,這個值目前不會被使用,先留著等伺服器決定。
+    // (a) 伺服器推播:入口已隱藏,這個值目前不會被使用,留著讓舊設定資料可解碼。
     var serverPushEnabled = false
     // (b) 捷徑自動化:只是記錄使用者有沒有在用這個方式,App 無法建立或刪除自動化。
     var shortcutsEnabled = false
@@ -270,11 +271,10 @@ struct CarrierRefreshSettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                Text("載具卡放上鎖定畫面後最多留 4 小時,到期會自己消失。下面三種刷新方式互相獨立,可以同時開,也可以只開一種。")
+                Text("載具卡放上鎖定畫面後最多留 4 小時,到期會自己消失。下面兩種刷新方式互相獨立,可以同時開,也可以只開一種。")
                     .font(.subheadline)
                     .foregroundStyle(Theme.pink)
 
-                serverPushSection
                 shortcutsSection
                 notificationSection
 
@@ -298,32 +298,6 @@ struct CarrierRefreshSettingsView: View {
         }
         .tint(Theme.pink)
         .task { await refreshNotificationStatusText() }
-    }
-
-    // MARK: (a) 伺服器推播(尚未啟用)
-
-    private var serverPushSection: some View {
-        sectionCard {
-            HStack {
-                Label("伺服器推播", systemImage: "antenna.radiowaves.left.and.right")
-                    .font(.headline)
-                    .foregroundStyle(Theme.pink)
-                Spacer()
-                Toggle("", isOn: .constant(false))
-                    .labelsHidden()
-                    .disabled(true)
-            }
-            Text("尚未啟用")
-                .font(.caption.bold())
-                .foregroundStyle(Theme.cream)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background(Theme.pink)
-                .clipShape(Capsule())
-            Text("需要網路連到同步伺服器,每 3 小時推播提醒一次,會亮螢幕。同步伺服器還沒決定,所以這個方式現在不能開,等伺服器決定並啟用後才會開放。")
-                .font(.subheadline)
-                .foregroundStyle(Theme.pink)
-        }
     }
 
     // MARK: (b) 捷徑自動化教學

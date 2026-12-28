@@ -43,6 +43,7 @@ struct LockImageWidgetView: View {
                     .resizable()
                     .scaledToFit()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(8)
                     .background(Color.white)
                     .clipShape(RoundedRectangle(cornerRadius: 14))
             } else {
@@ -91,11 +92,15 @@ struct LockImageLiveActivity: Widget {
                         .scaledToFit()
                         .frame(maxWidth: .infinity, maxHeight: 210)
                         .padding(12)
+                        .background(Color.white)
                 } else {
                     Text("開啟鎖屏圖片選圖")
                         .padding()
+                        .background(Color.white)
                 }
             }
+            .frame(maxWidth: .infinity)
+            .background(Color.white)
             .activityBackgroundTint(Color.white)
             .activitySystemActionForegroundColor(Color.black)
         } dynamicIsland: { _ in
