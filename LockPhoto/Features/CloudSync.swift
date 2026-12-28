@@ -86,6 +86,7 @@ final class CloudSyncStore: ObservableObject {
     static let syncFeatures: [(feature: String, key: String)] = [
         ("habits", "noah.habits.v1"),
         ("expenses", "noah.expenses.v1"),
+        ("budget", "noah.budget.v1"),
         ("shopping", "noah.shopping.v1"),
         ("inventory", "noah.inventory.v1"),
         ("period", "noah.period.v1"),

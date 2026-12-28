@@ -134,6 +134,11 @@ enum CarrierNotificationScheduler {
         await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
     }
 
+    static func remainingSeconds(now: Date = Date()) -> Int {
+        guard let last = lastStartDate() else { return 0 }
+        return max(0, Int(last.addingTimeInterval(cardLifetime).timeIntervalSince(now)))
+    }
+
     static func lastStartDate() -> Date? {
         let interval = UserDefaults.standard.double(forKey: lastStartKey)
         guard interval > 0 else { return nil }

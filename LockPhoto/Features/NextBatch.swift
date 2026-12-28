@@ -136,7 +136,7 @@ struct CarrierCountdownView: View {
     }
 }
 
-// MARK: - 紀念日倒數日獨立頁
+// MARK: - 倒數紀念獨立頁
 
 struct MilestonesView: View {
     @ObservedObject private var store = MilestoneStore.shared
@@ -153,7 +153,7 @@ struct MilestonesView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 if store.items.isEmpty {
-                    Text("還沒有紀念日或倒數日,點下面新增,例如生日、繳費日、旅行。")
+                    Text("還沒有倒數紀念,點下面新增,例如生日、繳費日、旅行。")
                         .foregroundStyle(Theme.muted)
                 } else {
                     ForEach(sortedItems) { item in
@@ -189,12 +189,12 @@ struct MilestonesView: View {
                     }
                 }
                 Button { showingNew = true } label: {
-                    PinkButtonLabel(title: "新增紀念日倒數日", systemImage: "plus")
+                    PinkButtonLabel(title: "新增倒數紀念", systemImage: "plus")
                 }
             }
             .padding()
         }
-        .creamPage(title: "紀念日倒數日")
+        .creamPage(title: "倒數紀念")
         .helpHint(id: "milestones",
                   text: "這裡和今日片段、時光手帳裡的是同一份資料,在哪邊新增或修改,三邊都會同步。")
         .task { await MilestoneCalendarSync.importAndSyncAll() }
@@ -812,15 +812,15 @@ struct SubscriptionEditorView: View {
                             Text(option.rawValue).tag(option)
                         }
                     }
-                    DatePicker("下次扣款日", selection: $nextChargeDate,
-                               displayedComponents: .date)
+                    BilingualDateTimePicker(title: "下次扣款日", date: $nextChargeDate,
+                                           showsTime: false)
                     TextField("付款方式,例如 Apple、信用卡", text: $paymentMethod)
                 }
                 Section("狀態") {
                     Toggle("試用中", isOn: $isTrial)
                     if isTrial {
-                        DatePicker("試用到期日", selection: $trialEndDate,
-                                   displayedComponents: .date)
+                        BilingualDateTimePicker(title: "試用到期日", date: $trialEndDate,
+                                               showsTime: false)
                     }
                     Toggle("已取消 (到期不再扣款)", isOn: $isCancelled)
                     Toggle("扣款可記到天天記帳", isOn: $recordToExpense)

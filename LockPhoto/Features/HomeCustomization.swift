@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - 首頁客製化
 //
@@ -29,18 +30,18 @@ enum HomeFeature: String, CaseIterable, Codable, Identifiable {
 
     var title: String {
         switch self {
-        case .habit: return "習慣養成"
-        case .period: return "姨媽來了"
-        case .notes: return "時光手帳"
-        case .diary: return "今日片段"
-        case .expense: return "天天記帳"
-        case .shopping: return "購物清單"
-        case .inventory: return "庫存盤點"
-        case .carrier: return "載具條碼"
-        case .album: return "整理相簿"
-        case .milestones: return "紀念日倒數日"
-        case .subscriptions: return "訂閱管理"
-        case .settings: return "設定"
+        case .habit: return "checkmark.seal.fill"
+        case .period: return "moon.stars.fill"
+        case .notes: return "calendar.day.timeline.left"
+        case .diary: return "book.pages.fill"
+        case .expense: return "wallet.bifold.fill"
+        case .shopping: return "basket.fill"
+        case .inventory: return "archivebox.fill"
+        case .carrier: return "barcode"
+        case .album: return "photo.stack.fill"
+        case .milestones: return "hourglass"
+        case .subscriptions: return "repeat.circle.fill"
+        case .settings: return "gearshape.fill"
         }
     }
 
@@ -73,7 +74,7 @@ enum HomeFeature: String, CaseIterable, Codable, Identifiable {
         case .inventory: return "家裡有什麼，一看就知道"
         case .carrier: return "發票載具條碼放鎖定畫面"
         case .album: return "整理相簿，找重複和截圖"
-        case .milestones: return "紀念日和倒數日"
+        case .milestones: return "紀念日與倒數"
         case .subscriptions: return "訂閱金額與扣款提醒"
         case .settings: return "調整首頁和 App 設定"
         }
@@ -158,6 +159,12 @@ struct HomeCardLayout: Codable, Equatable {
     }
 }
 
+struct HomeCardInstance: Codable, Equatable, Identifiable {
+    var id: UUID = UUID()
+    var feature: HomeFeature
+    var layout: HomeCardLayout
+}
+
 // MARK: 設定 model
 
 struct HomeConfig: Codable, Equatable {
@@ -177,6 +184,8 @@ struct HomeConfig: Codable, Equatable {
     var cardLayouts: [String: HomeCardLayout] = [:]
     /// 底下快捷列「主頁」放中間 (true) 或最左邊 (false)
     var homeShortcutCentered: Bool = false
+    /// 首頁卡片實例:同功能可無限張。nil=舊版尚未遷移。
+    var cards: [HomeCardInstance]? = nil
 
     init() {}
 
@@ -198,6 +207,8 @@ struct HomeConfig: Codable, Equatable {
             [String: HomeCardLayout].self, forKey: .cardLayouts) ?? [:]
         homeShortcutCentered = try container.decodeIfPresent(
             Bool.self, forKey: .homeShortcutCentered) ?? false
+        cards = try container.decodeIfPresent(
+            [HomeCardInstance].self, forKey: .cards)
     }
 
     func cardLayout(for feature: HomeFeature) -> HomeCardLayout {
@@ -238,6 +249,15 @@ struct HomeConfig: Codable, Equatable {
             seenShortcuts.insert(feature)
         }
         shortcutFeatures = Array(shortcutFeatures.prefix(3))
+        if cards == nil {
+            cards = visibleFeatures.map {
+                HomeCardInstance(feature: $0, layout: cardLayout(for: $0))
+            }
+        }
+        cards = (cards ?? []).filter { $0.feature != .settings }
+        hiddenFeatures = Set(HomeFeature.allCases.filter { f in
+            f.canHide && !(cards ?? []).contains { $0.feature == f }
+        })
     }
 }
 
@@ -297,6 +317,34 @@ final class HomeConfigStore: ObservableObject {
 
     func setCardLayout(_ layout: HomeCardLayout, for feature: HomeFeature) {
         config.cardLayouts[feature.rawValue] = layout
+        if let i = config.cards?.firstIndex(where: { $0.feature == feature }) {
+            config.cards?[i].layout = layout
+        }
+    }
+    var cards: [HomeCardInstance] { config.cards ?? [] }
+    func addCard(feature: HomeFeature, layout: HomeCardLayout) {
+        config.cards = (config.cards ?? []) + [HomeCardInstance(feature: feature, layout: layout)]
+        config.hiddenFeatures.remove(feature)
+    }
+    func removeCard(id: UUID) {
+        config.cards?.removeAll { $0.id == id }
+        syncHidden()
+    }
+    func setCardLayout(_ layout: HomeCardLayout, forCard id: UUID) {
+        if let i = config.cards?.firstIndex(where: { $0.id == id }) {
+            config.cards?[i].layout = layout
+        }
+    }
+    func moveCard(from: Int, to: Int) {
+        guard var c = config.cards, c.indices.contains(from) else { return }
+        let item = c.remove(at: from)
+        c.insert(item, at: max(0, min(to, c.count)))
+        config.cards = c
+    }
+    private func syncHidden() {
+        config.hiddenFeatures = Set(HomeFeature.allCases.filter { f in
+            f.canHide && !cards.contains { $0.feature == f }
+        })
     }
 
     // MARK: 修改
@@ -306,8 +354,13 @@ final class HomeConfigStore: ObservableObject {
         guard feature.canHide else { return }
         if visible {
             config.hiddenFeatures.remove(feature)
+            if !cards.contains(where: { $0.feature == feature }) {
+                config.cards = cards + [HomeCardInstance(
+                    feature: feature, layout: config.cardLayout(for: feature))]
+            }
         } else {
             config.hiddenFeatures.insert(feature)
+            config.cards?.removeAll { $0.feature == feature }
         }
     }
 
@@ -321,6 +374,10 @@ final class HomeConfigStore: ObservableObject {
         var visible = config.orderedFeatures.filter { $0 != .settings }
         visible.move(fromOffsets: source, toOffset: destination)
         config.orderedFeatures = visible + [.settings]
+        let order = Dictionary(uniqueKeysWithValues: visible.enumerated().map { ($1, $0) })
+        config.cards = cards.sorted {
+            (order[$0.feature] ?? 99) < (order[$1.feature] ?? 99)
+        }
     }
 
     /// 第一次啟動挑選完成：沒選的先隱藏 (資料不刪)，選好的依預設順序排前面。
@@ -332,12 +389,19 @@ final class HomeConfigStore: ObservableObject {
         config.orderedFeatures = visible + hidden
         config.hiddenFeatures = Set(hidden)
         config.hasCompletedFirstLaunch = true
+        config.cards = visible.filter { $0 != .settings }.map {
+            HomeCardInstance(feature: $0, layout: config.cardLayout(for: $0))
+        }
     }
 
     /// 回到預設順序與全部顯示 (敏感小卡開關和第一次啟動旗標不動)
     func resetOrderAndVisibility() {
         config.orderedFeatures = HomeFeature.defaultOrder
         config.hiddenFeatures = []
+        config.cards = HomeFeature.defaultOrder.filter { $0 != .settings }.map {
+            HomeCardInstance(feature: $0,
+                             layout: HomeCardLayout(size: .tiny, style: .brownFrame))
+        }
     }
 
     /// 設定底下快捷列第 index 個 (0-2)。選到已在別格的功能就兩格交換。
@@ -640,6 +704,7 @@ struct HomeEditView: View {
 
             Section {
                 Button {
+                    UINotificationFeedbackGenerator().notificationOccurred(.success)
                     store.resetOrderAndVisibility()
                 } label: {
                     Label("回到預設順序與顯示", systemImage: "arrow.counterclockwise")
@@ -778,5 +843,65 @@ struct HomeCardStylePickerView: View {
         .buttonStyle(.plain)
         .accessibilityLabel("\(size.title) \(style.title)")
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+// MARK: - 單張卡 / 待加入卡樣式圖選
+struct HomeCardLayoutPickerView: View {
+    let feature: HomeFeature
+    @Binding var layout: HomeCardLayout
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(HomeCardStyle.allCases, id: \.self) { style in
+                HStack(alignment: .bottom, spacing: 10) {
+                    ForEach(HomeCardSize.allCases, id: \.self) { size in
+                        thumbnail(size: size, style: style)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+        }
+    }
+    private func thumbnail(size: HomeCardSize, style: HomeCardStyle) -> some View {
+        let selected = layout.size == size && layout.style == style
+        let width: CGFloat = size.widthUnits == 2 ? 76 : 38
+        let height: CGFloat = CGFloat(size.heightUnits) * 34
+        return Button {
+            layout = HomeCardLayout(size: size, style: style)
+        } label: {
+            VStack(spacing: 3) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 7)
+                        .fill(style == .brownFrame ? Theme.cream : Theme.card)
+                    RoundedRectangle(cornerRadius: 7)
+                        .stroke(style == .brownFrame ? Theme.pink : Theme.soft,
+                                lineWidth: style == .brownFrame ? 1.5 : 1)
+                    Image(systemName: feature.systemImage)
+                        .font(.system(size: size == .tiny ? 9 : 12))
+                        .foregroundStyle(Theme.pink)
+                }
+                .frame(width: width, height: height)
+                .overlay {
+                    if selected {
+                        RoundedRectangle(cornerRadius: 7)
+                            .stroke(Theme.pink, lineWidth: 2.5).padding(-3)
+                    }
+                }
+                Text(size.title).font(.caption2)
+                    .foregroundStyle(selected ? Theme.pink : Theme.muted)
+            }
+        }.buttonStyle(.plain)
+    }
+}
+
+struct HomeCardInstanceStylePickerView: View {
+    let cardID: UUID
+    let feature: HomeFeature
+    @ObservedObject private var store = HomeConfigStore.shared
+    var body: some View {
+        HomeCardLayoutPickerView(feature: feature, layout: Binding(
+            get: { store.cards.first { $0.id == cardID }?.layout
+                ?? HomeCardLayout(size: .small, style: .white) },
+            set: { store.setCardLayout($0, forCard: cardID) }))
     }
 }

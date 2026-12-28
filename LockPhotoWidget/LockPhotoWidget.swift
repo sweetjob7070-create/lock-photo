@@ -334,7 +334,7 @@ struct HabitWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "NoahHabitWidget",
                             provider: FeatureSummaryProvider(featureKey: "habit")) { entry in
-            FeatureSummaryView(title: "習慣養成", systemImage: "checkmark.circle", entry: entry)
+            FeatureSummaryView(title: "習慣養成", systemImage: "checkmark.seal.fill", entry: entry)
         }
         .configurationDisplayName("習慣養成")
         .description("今日打卡進度。")
@@ -346,7 +346,7 @@ struct PeriodWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "NoahPeriodWidget",
                             provider: FeatureSummaryProvider(featureKey: "period")) { entry in
-            FeatureSummaryView(title: "姨媽來了", systemImage: "calendar.badge.clock", entry: entry)
+            FeatureSummaryView(title: "姨媽來了", systemImage: "moon.stars.fill", entry: entry)
         }
         .configurationDisplayName("姨媽來了")
         .description("經期預測,需在編輯首頁打開才顯示數字。")
@@ -358,7 +358,7 @@ struct NotesWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "NoahNotesWidget",
                             provider: FeatureSummaryProvider(featureKey: "notes")) { entry in
-            FeatureSummaryView(title: "時光手帳", systemImage: "note.text", entry: entry)
+            FeatureSummaryView(title: "時光手帳", systemImage: "calendar.day.timeline.left", entry: entry)
         }
         .configurationDisplayName("時光手帳")
         .description("記事數量與最近記事。")
@@ -370,7 +370,7 @@ struct DiaryWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "NoahDiaryWidget",
                             provider: FeatureSummaryProvider(featureKey: "diary")) { entry in
-            FeatureSummaryView(title: "今日片段", systemImage: "book.closed", entry: entry)
+            FeatureSummaryView(title: "今日片段", systemImage: "book.pages.fill", entry: entry)
         }
         .configurationDisplayName("今日片段")
         .description("今天寫了沒,不顯示內容。")
@@ -382,7 +382,7 @@ struct ExpenseWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "NoahExpenseWidget",
                             provider: FeatureSummaryProvider(featureKey: "expense")) { entry in
-            FeatureSummaryView(title: "天天記帳", systemImage: "dollarsign.circle", entry: entry)
+            FeatureSummaryView(title: "天天記帳", systemImage: "wallet.bifold.fill", entry: entry)
         }
         .configurationDisplayName("天天記帳")
         .description("本月記帳狀態,結餘需在編輯首頁打開才顯示。")
@@ -394,7 +394,7 @@ struct ShoppingWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "NoahShoppingWidget",
                             provider: FeatureSummaryProvider(featureKey: "shopping")) { entry in
-            FeatureSummaryView(title: "購物清單", systemImage: "cart", entry: entry)
+            FeatureSummaryView(title: "購物清單", systemImage: "basket.fill", entry: entry)
         }
         .configurationDisplayName("購物清單")
         .description("還沒買的東西。")
@@ -406,7 +406,7 @@ struct InventoryWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "NoahInventoryWidget",
                             provider: FeatureSummaryProvider(featureKey: "inventory")) { entry in
-            FeatureSummaryView(title: "庫存盤點", systemImage: "shippingbox", entry: entry)
+            FeatureSummaryView(title: "庫存盤點", systemImage: "archivebox.fill", entry: entry)
         }
         .configurationDisplayName("庫存盤點")
         .description("快沒了的庫存。")
@@ -418,7 +418,7 @@ struct CarrierSummaryWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "NoahCarrierWidget",
                             provider: FeatureSummaryProvider(featureKey: "carrier")) { entry in
-            FeatureSummaryView(title: "載具條碼", systemImage: "barcode.viewfinder", entry: entry)
+            FeatureSummaryView(title: "載具條碼", systemImage: "barcode", entry: entry)
         }
         .configurationDisplayName("載具條碼")
         .description("鎖屏卡狀態與剩餘時間。")
@@ -430,10 +430,10 @@ struct MilestonesWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "NoahMilestonesWidget",
                             provider: FeatureSummaryProvider(featureKey: "milestones")) { entry in
-            FeatureSummaryView(title: "紀念日倒數日", systemImage: "calendar.badge.heart", entry: entry)
+            FeatureSummaryView(title: "倒數紀念", systemImage: "hourglass", entry: entry)
         }
-        .configurationDisplayName("紀念日倒數日")
-        .description("最近的紀念日和倒數日。")
+        .configurationDisplayName("倒數紀念")
+        .description("最近的倒數紀念。")
         .supportedFamilies(featureFamilies)
     }
 }
@@ -442,7 +442,7 @@ struct SubscriptionsWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "NoahSubscriptionsWidget",
                             provider: FeatureSummaryProvider(featureKey: "subscriptions")) { entry in
-            FeatureSummaryView(title: "訂閱管理", systemImage: "creditcard", entry: entry)
+            FeatureSummaryView(title: "訂閱管理", systemImage: "repeat.circle.fill", entry: entry)
         }
         .configurationDisplayName("訂閱管理")
         .description("每月訂閱總額與下次扣款。")
@@ -454,7 +454,7 @@ struct AlbumWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "NoahAlbumWidget",
                             provider: FeatureSummaryProvider(featureKey: "album")) { entry in
-            FeatureSummaryView(title: "整理相簿", systemImage: "photo.on.rectangle.angled", entry: entry)
+            FeatureSummaryView(title: "整理相簿", systemImage: "photo.stack.fill", entry: entry)
         }
         .configurationDisplayName("整理相簿")
         .description("整理相簿入口。")

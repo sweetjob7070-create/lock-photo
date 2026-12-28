@@ -273,8 +273,8 @@ struct ContentView: View {
     // 桌面式編輯首頁:抖動、減號移除、+ 加入、拖曳排序
     @State private var editingHome = false
     @State private var showingAddCard = false
-    @State private var stylingFeature: HomeFeature?
-    @State private var draggingFeature: HomeFeature?
+    @State private var stylingCard: HomeCardInstance?
+    @State private var draggingCardID: UUID?
 
     private func goToTab(_ tag: Int) {
         stackReset[tag, default: 0] += 1
@@ -292,7 +292,7 @@ struct ContentView: View {
                 selectedTab = tag
             }
         )) {
-            ForEach(shortcutItems, id: \.tag) { item in
+            ForEach(shortcutItems, id: \.identity) { item in
                 tabContent(tag: item.tag)
                     .id(stackReset[item.tag] ?? 0)
                     .shortcutBarClearance()
@@ -369,14 +369,15 @@ struct ContentView: View {
     /// 五格排法:主頁在最左 = 主頁、快捷1、快捷2、快捷3、設定
     /// 主頁在中間 = 快捷1、快捷2、主頁、快捷3、設定 (設定永遠最右)
     private var shortcutItems: [(title: String, systemImage: String, tag: Int,
-                                 shortcutIndex: Int?)] {
+                                 shortcutIndex: Int?, identity: String)] {
         let home = (title: "主頁", systemImage: "house.fill", tag: 0,
-                    shortcutIndex: Int?.none)
+                    shortcutIndex: Int?.none, identity: "0-主頁-house.fill")
         let settings = (title: "設定", systemImage: "gearshape.fill", tag: 4,
-                        shortcutIndex: Int?.none)
+                        shortcutIndex: Int?.none, identity: "4-設定-gearshape.fill")
         let customs = homeConfig.shortcutFeatures.enumerated().map {
             (title: $0.element.title, systemImage: $0.element.systemImage,
-             tag: $0.offset + 1, shortcutIndex: Int?.some($0.offset))
+             tag: $0.offset + 1, shortcutIndex: Int?.some($0.offset),
+             identity: "\($0.offset + 1)-\($0.element.title)-\($0.element.systemImage)")
         }
         if homeConfig.homeShortcutCentered, customs.count == 3 {
             return [customs[0], customs[1], home, customs[2], settings]
@@ -386,87 +387,73 @@ struct ContentView: View {
 
     private var homeView: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 12) {
-                    ForEach(Array(homeRows.enumerated()), id: \.offset) { _, row in
-                        HStack(alignment: .top, spacing: 12) {
-                            ForEach(row) { feature in
-                                homeCardCell(feature)
+            GeometryReader { geo in
+                let unit = (geo.size.width - 32 - 12) / 2
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        ForEach(Array(homeRows.enumerated()), id: \.offset) { _, row in
+                            HStack(alignment: .top, spacing: 12) {
+                                ForEach(row) { card in
+                                    homeCardCell(card, unit: unit)
+                                }
+                                let used = row.reduce(0) { $0 + $1.layout.size.widthUnits }
+                                if used < 2 {
+                                    Color.clear.frame(width: unit)
+                                }
                             }
-                            let used = row.reduce(0) {
-                                $0 + homeConfig.cardLayout(for: $1).size.widthUnits
-                            }
-                            if used < 2 {
-                                Color.clear.frame(maxWidth: .infinity)
+                        }
+                        HStack(spacing: 12) {
+                            if editingHome {
+                                Button { showingAddCard = true } label: {
+                                    Label("加入", systemImage: "plus.circle.fill")
+                                        .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                                        .font(.subheadline.bold()).foregroundStyle(Theme.pink)
+                                        .padding(.horizontal, 14).padding(.vertical, 12)
+                                        .background(Capsule().fill(Theme.soft.opacity(0.6)))
+                                }.buttonStyle(.plain)
+                                NavigationLink { HomeEditView() } label: {
+                                    Label("設定", systemImage: "slider.horizontal.3")
+                                        .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                                        .font(.subheadline.bold()).foregroundStyle(Theme.pink)
+                                        .padding(.horizontal, 14).padding(.vertical, 12)
+                                        .background(Capsule().fill(Theme.soft.opacity(0.6)))
+                                }.buttonStyle(.plain)
+                                Spacer(minLength: 0)
+                                Button("完成") { withAnimation { editingHome = false } }
+                                    .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                                    .font(.subheadline.bold()).foregroundStyle(Theme.onPink)
+                                    .padding(.horizontal, 18).padding(.vertical, 12)
+                                    .background(Capsule().fill(Theme.pink))
+                                    .buttonStyle(.plain)
+                            } else {
+                                Button { withAnimation { editingHome = true } } label: {
+                                    Label("編輯首頁", systemImage: "slider.horizontal.3")
+                                        .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                                        .font(.subheadline.bold()).foregroundStyle(Theme.pink)
+                                        .frame(width: unit)
+                                        .padding(.vertical, 12)
+                                        .background(Capsule().fill(Theme.soft.opacity(0.6)))
+                                }.buttonStyle(.plain)
+                                Spacer(minLength: 0)
                             }
                         }
                     }
-                    HStack(spacing: 12) {
-                        if editingHome {
-                            Button { showingAddCard = true } label: {
-                                Label("加入", systemImage: "plus.circle.fill")
-                                    .font(.subheadline.bold())
-                                    .foregroundStyle(Theme.pink)
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 12)
-                                    .background(Capsule().fill(Theme.soft.opacity(0.6)))
-                                    .contentShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                            NavigationLink { HomeEditView() } label: {
-                                Label("客製化設定", systemImage: "slider.horizontal.3")
-                                    .font(.subheadline.bold())
-                                    .foregroundStyle(Theme.pink)
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 12)
-                                    .background(Capsule().fill(Theme.soft.opacity(0.6)))
-                                    .contentShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                            Spacer()
-                            Button("完成") {
-                                withAnimation { editingHome = false }
-                            }
-                            .font(.subheadline.bold())
-                            .foregroundStyle(Theme.onPink)
-                            .padding(.horizontal, 18)
-                            .padding(.vertical, 12)
-                            .background(Capsule().fill(Theme.pink))
-                            .buttonStyle(.plain)
-                        } else {
-                            Button {
-                                withAnimation { editingHome = true }
-                            } label: {
-                                Label("編輯首頁", systemImage: "slider.horizontal.3")
-                                    .font(.subheadline.bold()).foregroundStyle(Theme.pink)
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 12)
-                                    .background(Capsule().fill(Theme.soft.opacity(0.6)))
-                                    .contentShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                            Spacer()
-                        }
-                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 24)
+                    .padding(.bottom, 24)
                 }
-                .padding(.horizontal)
-                .padding(.top, 24)
-                .padding(.bottom, 24)
             }
             .background(Theme.cream.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
             .sheet(isPresented: $showingAddCard) {
                 AddHomeCardView { showingAddCard = false }
             }
-            .sheet(item: $stylingFeature) { feature in
+            .sheet(item: $stylingCard) { card in
                 VStack(alignment: .leading, spacing: 16) {
-                    Text(feature.title)
-                        .font(.headline)
-                        .foregroundStyle(Theme.pink)
-                    HomeCardStylePickerView(feature: feature)
-                    Button("完成") { stylingFeature = nil }
-                        .font(.subheadline.bold())
-                        .foregroundStyle(Theme.pink)
+                    Text(card.feature.title).font(.headline).foregroundStyle(Theme.pink)
+                    HomeCardInstanceStylePickerView(cardID: card.id, feature: card.feature)
+                    Button("完成") { stylingCard = nil }
+                        .font(.subheadline.bold()).foregroundStyle(Theme.pink)
                 }
                 .padding(20)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -477,7 +464,6 @@ struct ContentView: View {
         .tint(Theme.pink)
         .keyboardDismissToolbar()
         .onAppear {
-            // 既有使用者升級不打擾：已有資料就標記挑選完成
             let hasData = ["noah.diary.v1", "noah.expenses.v1", "noah.notes.v1"]
                 .contains { UserDefaults.standard.data(forKey: $0) != nil }
             if hasData && homeConfig.needsFirstLaunchPicker {
@@ -491,14 +477,14 @@ struct ContentView: View {
     }
 
     @ViewBuilder
-    private func homeCardCell(_ feature: HomeFeature) -> some View {
-        let size = homeConfig.cardLayout(for: feature).size
-        let card = HomeFeatureCardView(feature: feature)
-            .frame(maxWidth: .infinity)
+    private func homeCardCell(_ card: HomeCardInstance, unit: CGFloat) -> some View {
+        let width = card.layout.size.widthUnits == 2 ? unit * 2 + 12 : unit
+        let view = HomeFeatureCardView(feature: card.feature, layout: card.layout)
+            .frame(width: width)
             .overlay(alignment: .topLeading) {
                 if editingHome {
                     Button {
-                        withAnimation { homeConfig.setVisible(feature, false) }
+                        withAnimation { homeConfig.removeCard(id: card.id) }
                     } label: {
                         Image(systemName: "minus.circle.fill")
                             .font(.title3)
@@ -507,55 +493,39 @@ struct ContentView: View {
                     }
                     .buttonStyle(.plain)
                     .offset(x: -7, y: -7)
-                    .accessibilityLabel("移除\(feature.title)")
+                    .accessibilityLabel("移除\(card.feature.title)")
                 }
             }
             .modifier(JiggleModifier(active: editingHome,
-                                     phase: Double(feature.rawValue.count)))
+                                     phase: Double(card.id.uuidString.count)))
         if editingHome {
-            card
-                .contentShape(Rectangle())
-                .onTapGesture { stylingFeature = feature }
+            view.contentShape(Rectangle())
+                .onTapGesture { stylingCard = card }
                 .onDrag {
-                    draggingFeature = feature
-                    return NSItemProvider(object: feature.rawValue as NSString)
+                    draggingCardID = card.id
+                    return NSItemProvider(object: card.id.uuidString as NSString)
                 }
                 .onDrop(of: [.text], delegate: HomeCardDropDelegate(
-                    target: feature, store: homeConfig,
-                    dragging: $draggingFeature))
-                .frame(maxWidth: .infinity)
-                .layoutPriority(size.widthUnits == 2 ? 2 : 1)
+                    targetID: card.id, store: homeConfig, dragging: $draggingCardID))
+        } else if card.feature == .carrier && card.layout.size == .xlarge {
+            view
         } else {
-            NavigationLink {
-                destination(for: feature)
-            } label: {
-                card
-            }
-            .buttonStyle(.plain)
-            .frame(maxWidth: .infinity)
-            .layoutPriority(size.widthUnits == 2 ? 2 : 1)
+            NavigationLink { destination(for: card.feature) } label: { view }
+                .buttonStyle(.plain)
         }
     }
 
-    /// 格子制:小/特小=1格寬,中/大=2格寬,一列共2格,依序塞滿
-    private var homeRows: [[HomeFeature]] {
-        var rows: [[HomeFeature]] = []
-        var row: [HomeFeature] = []
+    private var homeRows: [[HomeCardInstance]] {
+        var rows: [[HomeCardInstance]] = []
+        var row: [HomeCardInstance] = []
         var used = 0
-        for feature in homeConfig.visibleFeatures {
-            let width = homeConfig.cardLayout(for: feature).size.widthUnits
+        for card in homeConfig.cards {
+            let width = card.layout.size.widthUnits
             if used + width > 2 {
-                rows.append(row)
-                row = []
-                used = 0
+                rows.append(row); row = []; used = 0
             }
-            row.append(feature)
-            used += width
-            if used == 2 {
-                rows.append(row)
-                row = []
-                used = 0
-            }
+            row.append(card); used += width
+            if used == 2 { rows.append(row); row = []; used = 0 }
         }
         if !row.isEmpty { rows.append(row) }
         return rows
@@ -610,10 +580,16 @@ struct ContentView: View {
 /// 不然只顯示一般說明。今日片段只顯示今天寫了沒,不顯示內容。
 struct HomeFeatureCardView: View {
     let feature: HomeFeature
+    var layout: HomeCardLayout? = nil
     @ObservedObject private var homeConfig = HomeConfigStore.shared
+    @State private var carrierTick = Date()
+
+    private var effectiveLayout: HomeCardLayout {
+        layout ?? homeConfig.cardLayout(for: feature)
+    }
 
     var body: some View {
-        let size = homeConfig.cardLayout(for: feature).size
+        let size = effectiveLayout.size
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: feature.systemImage)
@@ -624,7 +600,9 @@ struct HomeFeatureCardView: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
-            if size != .tiny {
+            if feature == .carrier && size != .tiny {
+                carrierCardContent(size: size)
+            } else if size != .tiny {
                 ForEach(summaryLines, id: \.self) { line in
                     Text(line)
                         .font(.footnote)
@@ -639,16 +617,62 @@ struct HomeFeatureCardView: View {
                    + (size == .xlarge ? 12 : 0) - 32,
                alignment: size == .tiny ? .leading : .topLeading)
         .padding(size == .tiny ? 12 : 16)
-        .background(homeConfig.cardLayout(for: feature).style == .brownFrame
+        .background(effectiveLayout.style == .brownFrame
                     ? Theme.cream : Theme.card)
         .clipShape(RoundedRectangle(cornerRadius: 16))
         .overlay {
             RoundedRectangle(cornerRadius: 16)
-                .stroke(homeConfig.cardLayout(for: feature).style == .brownFrame
+                .stroke(effectiveLayout.style == .brownFrame
                         ? Theme.pink : Theme.soft,
-                        lineWidth: homeConfig.cardLayout(for: feature).style == .brownFrame
+                        lineWidth: effectiveLayout.style == .brownFrame
                         ? 1.5 : 1)
         }
+    }
+
+    @ViewBuilder
+    private func carrierCardContent(size: HomeCardSize) -> some View {
+        let shown = LockCardService.hasVisibleCard
+        let remaining = CarrierNotificationScheduler.remainingSeconds()
+        if size == .small {
+            Text(shown ? "已顯示" : "未顯示")
+                .font(.footnote.bold()).foregroundStyle(Theme.muted)
+            Text(Self.hms(remaining))
+                .font(.footnote.monospacedDigit()).foregroundStyle(Theme.muted)
+        } else if size == .medium {
+            if let image = SharedStore.loadImage() {
+                Image(uiImage: image).resizable().scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: 52)
+                    .background(Theme.cream)
+            } else {
+                Text("還沒設定圖片").font(.footnote).foregroundStyle(Theme.muted)
+            }
+        } else if size == .xlarge {
+            Text("\(shown ? "已顯示" : "未顯示")  \(Self.hms(remaining))")
+                .font(.footnote.bold().monospacedDigit()).foregroundStyle(Theme.muted)
+            if let image = SharedStore.loadImage() {
+                Image(uiImage: image).resizable().scaledToFit()
+                    .frame(maxWidth: .infinity, maxHeight: 96)
+                    .background(Theme.cream)
+            }
+            Button {
+                Task { try? await CarrierNotificationScheduler.refreshCardNow() }
+            } label: {
+                Label("上島計時提醒", systemImage: "bell.badge")
+                    .font(.footnote.bold()).foregroundStyle(Theme.onPink)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(Capsule().fill(Theme.pink))
+            }.buttonStyle(.plain)
+        }
+        Color.clear.frame(height: 0)
+            .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) {
+                carrierTick = $0
+            }
+            .accessibilityHidden(true)
+    }
+
+    static func hms(_ seconds: Int) -> String {
+        let s = max(0, seconds)
+        return String(format: "%02d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60)
     }
 
     private var accentColor: Color {
@@ -743,7 +767,7 @@ struct HomeFeatureCardView: View {
             return ["\(low.count) 樣快沒了",
                     low.prefix(2).map(\.name).joined(separator: "、")]
         case .carrier:
-            return [SharedStore.loadImage() == nil ? "還沒設定圖片" : "鎖屏顯示已設定"]
+            return [LockCardService.hasVisibleCard ? "已顯示" : "未顯示", Self.hms(CarrierNotificationScheduler.remainingSeconds())]
         case .album:
             return ["找重複、截圖、大檔案"]
         case .milestones:
@@ -837,7 +861,7 @@ struct BackupView: View {
     @State private var showImportCode = false
     @State private var pendingImportURL: URL?
 
-    private let dataKeys = ["noah.notes.v1", "noah.vault.v1", "noah.diary.v1", "noah.expenses.v1", "noah.shopping.v1", "noah.inventory.v1", "noah.period.v1", "noah.milestones.v1", "noah.habits.v1", "noah.home.config.v1", "noah.income.entries.v1", "noah.income.identities.v1", "noah.feedback.drafts.v1", "noah.carrier.refresh.v1", "noah.subscriptions.v1"]
+    private let dataKeys = ["noah.notes.v1", "noah.vault.v1", "noah.diary.v1", "noah.expenses.v1", "noah.shopping.v1", "noah.inventory.v1", "noah.period.v1", "noah.milestones.v1", "noah.habits.v1", "noah.home.config.v1", "noah.income.entries.v1", "noah.income.identities.v1", "noah.feedback.drafts.v1", "noah.carrier.refresh.v1", "noah.subscriptions.v1", "noah.budget.v1"]
     /// 本機以 SecureStore 加密儲存的 key。匯出先解密再用備份碼加密,
     /// 匯入用這支手機的金鑰重新加密;絕不把本機密文原樣搬進備份,
     /// 否則換手機還原永遠解不開。
@@ -847,7 +871,7 @@ struct BackupView: View {
 
     var body: some View {
         VStack(spacing: 24) {
-            Text("備份包含今日片段、保險箱、時光手帳記事、天天記帳、購物清單、庫存盤點、姨媽來了、紀念日倒數日、載具圖片和密碼。匯出前先設定備份碼，檔案會加密；回復時要輸入同一組備份碼，忘記就打不開。存到 iCloud 雲碟。")
+            Text("備份包含今日片段、保險箱、時光手帳記事、天天記帳、購物清單、庫存盤點、姨媽來了、倒數紀念、載具圖片和密碼。匯出前先設定備份碼，檔案會加密；回復時要輸入同一組備份碼，忘記就打不開。存到 iCloud 雲碟。")
                 .font(.subheadline)
                 .foregroundStyle(Theme.pink)
             Button {
@@ -1550,7 +1574,7 @@ struct NotesView: View {
         }
         .confirmationDialog("新增什麼？", isPresented: $showingEventKindChoice, titleVisibility: .visible) {
             Button("新增行程") { showingNewEvent = true }
-            Button("新增紀念日・倒數日") { showingNewMilestone = true }
+            Button("新增倒數紀念") { showingNewMilestone = true }
             Button("取消", role: .cancel) {}
         }
         .sheet(isPresented: $showingNewEvent) {
@@ -3005,6 +3029,7 @@ struct BilingualDateTimeSheet: View {
     @State private var hour: Int
     @State private var minute: Int
     @State private var second: Int
+    @State private var showingMonthYearWheels = false
 
     init(date: Binding<Date>, showsTime: Bool) {
         _date = date
@@ -3075,9 +3100,17 @@ struct BilingualDateTimeSheet: View {
 
         return VStack(spacing: 8) {
             HStack {
-                Text(NoahDate.monthTitle(year: year, month: month))
-                    .font(.headline.bold())
-                    .foregroundStyle(Theme.pink)
+                Button {
+                    withAnimation { showingMonthYearWheels.toggle() }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(NoahDate.monthTitle(year: year, month: month))
+                            .font(.headline.bold()).foregroundStyle(Theme.pink)
+                        Image(systemName: showingMonthYearWheels
+                              ? "chevron.up" : "chevron.down")
+                            .font(.caption.bold()).foregroundStyle(Theme.pink)
+                    }
+                }.buttonStyle(.plain)
                 Spacer()
                 Button {
                     displayedMonth = calendar.date(byAdding: .month, value: -1, to: displayedMonth) ?? displayedMonth
@@ -3091,6 +3124,30 @@ struct BilingualDateTimeSheet: View {
                     Image(systemName: "chevron.right").foregroundStyle(Theme.pink)
                 }
                 .padding(.horizontal, 10)
+            }
+
+            if showingMonthYearWheels {
+                HStack(spacing: 0) {
+                    wheel(title: "月 Month", selection: Binding(
+                        get: { month },
+                        set: { newMonth in
+                            displayedMonth = calendar.date(
+                                from: DateComponents(year: year, month: newMonth, day: 1))
+                                ?? displayedMonth
+                        }), values: Array(1...12)) {
+                        NoahDate.monthFull[$0 - 1]
+                    }
+                    wheel(title: "年 Year", selection: Binding(
+                        get: { year },
+                        set: { newYear in
+                            displayedMonth = calendar.date(
+                                from: DateComponents(year: newYear, month: month, day: 1))
+                                ?? displayedMonth
+                        }), values: Array(1900...2100)) {
+                        String($0)
+                    }
+                }
+                .frame(height: 200)
             }
 
             HStack(spacing: 0) {
@@ -4510,7 +4567,7 @@ struct MilestoneCalendarSettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text("紀念日和倒數日會同步到 Apple 行事曆。系統預設行事曆可能是家庭共享的,家人會看到紀念日名稱;建議用專屬行事曆「諾雅方舟」。改選只影響之後新增的紀念日,已經同步過去的不會搬移。")
+                Text("倒數紀念會同步到 Apple 行事曆。系統預設行事曆可能是家庭共享的,家人會看到紀念日名稱;建議用專屬行事曆「諾雅方舟」。改選只影響之後新增的紀念日,已經同步過去的不會搬移。")
                     .font(.footnote)
                     .foregroundStyle(Theme.pink)
 
@@ -4748,7 +4805,7 @@ struct MilestoneSectionView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("紀念日・倒數日")
+                Text("倒數紀念")
                     .font(.subheadline.bold())
                     .foregroundStyle(Theme.pink)
                 Spacer()
@@ -4850,7 +4907,7 @@ struct MilestoneEditorView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                PageTitle(title: item == nil ? "新增紀念日・倒數日" : "編輯紀念日・倒數日")
+                PageTitle(title: item == nil ? "新增倒數紀念" : "編輯倒數紀念")
                     .font(.headline)
 
                 Picker("種類", selection: $isCountdown) {
@@ -5587,6 +5644,11 @@ struct ExpenseView: View {
             }
             .padding(.horizontal)
             .padding(.top, 12)
+
+            NavigationLink { BudgetView() } label: {
+                PinkButtonLabel(title: "預算管理", systemImage: "chart.pie.fill")
+            }
+            .padding(.horizontal)
 
             HStack(spacing: 12) {
                 summaryCard(title: "本月收入", amount: monthIncome)
@@ -6832,26 +6894,6 @@ struct PeriodEditorView: View {
 
 // MARK: - 載具（原本的鎖定畫面圖片）
 
-/// 棋盤格:示意圖片透明底,不改變圖片本身。
-struct CheckerboardPattern: View {
-    var body: some View {
-        Canvas { context, size in
-            let cell: CGFloat = 12
-            let cols = Int(ceil(size.width / cell))
-            let rows = Int(ceil(size.height / cell))
-            for row in 0..<rows {
-                for col in 0..<cols where (row + col) % 2 == 0 {
-                    context.fill(
-                        Path(CGRect(x: CGFloat(col) * cell,
-                                    y: CGFloat(row) * cell,
-                                    width: cell, height: cell)),
-                        with: .color(Color.gray.opacity(0.18)))
-                }
-            }
-        }
-    }
-}
-
 struct CarrierView: View {
     @State private var selectedItem: PhotosPickerItem?
     @State private var image: UIImage?
@@ -6892,12 +6934,12 @@ struct CarrierView: View {
             // 點預覽圖片本身開啟照片選擇,不另設按鈕
             PhotosPicker(selection: $selectedItem, matching: .images) {
                 if let image {
-                    // 原圖呈現:不切角、不墊白底;棋盤格只示意透明底
+                    // 原圖呈現:不切角,透明底填 App 底色
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFit()
                         .frame(maxWidth: .infinity, maxHeight: 220)
-                        .background(CheckerboardPattern())
+                        .background(Theme.cream)
                 } else {
                     VStack(spacing: 10) {
                         Image(systemName: "photo.on.rectangle.angled")
@@ -7017,48 +7059,29 @@ struct JiggleModifier: ViewModifier {
 
 /// 拖曳卡片到另一張上即交換順序位置
 struct HomeCardDropDelegate: DropDelegate {
-    let target: HomeFeature
+    let targetID: UUID
     let store: HomeConfigStore
-    @Binding var dragging: HomeFeature?
-
+    @Binding var dragging: UUID?
     func dropEntered(info: DropInfo) {
-        guard let dragging, dragging != target else { return }
-        let visible = store.orderedFeatures.filter { $0 != .settings }
-        guard let from = visible.firstIndex(of: dragging),
-              let to = visible.firstIndex(of: target) else { return }
-        withAnimation {
-            store.moveVisible(fromOffsets: IndexSet(integer: from),
-                              toOffset: to > from ? to + 1 : to)
-        }
+        guard let dragging, dragging != targetID,
+              let from = store.cards.firstIndex(where: { $0.id == dragging }),
+              let to = store.cards.firstIndex(where: { $0.id == targetID }) else { return }
+        withAnimation { store.moveCard(from: from, to: to) }
     }
-
-    func performDrop(info: DropInfo) -> Bool {
-        dragging = nil
-        return true
-    }
+    func performDrop(info: DropInfo) -> Bool { dragging = nil; return true }
 }
 
-/// + 加入功能卡:選功能、尺寸與樣式(圖選),加入後出現在首頁
+/// + 加入功能卡:任一功能可無限張,選尺寸樣式圖選後加入
 struct AddHomeCardView: View {
     let onDone: () -> Void
     @ObservedObject private var store = HomeConfigStore.shared
     @State private var selected: HomeFeature?
-
-    private var hidden: [HomeFeature] {
-        store.orderedFeatures.filter {
-            $0 != .settings && !store.isVisible($0)
-        }
-    }
-
+    @State private var layout = HomeCardLayout(size: .small, style: .white)
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    if hidden.isEmpty {
-                        Text("全部功能都已經在首頁了。")
-                            .foregroundStyle(Theme.muted)
-                    }
-                    ForEach(hidden) { feature in
+                    ForEach(HomeFeature.allCases.filter { $0 != .settings }) { feature in
                         VStack(alignment: .leading, spacing: 10) {
                             Button {
                                 selected = selected == feature ? nil : feature
@@ -7068,41 +7091,31 @@ struct AddHomeCardView: View {
                                     Spacer()
                                     Image(systemName: selected == feature
                                           ? "checkmark.circle.fill" : "plus.circle")
-                                        .font(.title3)
-                                        .foregroundStyle(Theme.pink)
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
+                                        .font(.title3).foregroundStyle(Theme.pink)
+                                }.contentShape(Rectangle())
+                            }.buttonStyle(.plain)
                             if selected == feature {
-                                HomeCardStylePickerView(feature: feature)
+                                HomeCardLayoutPickerView(feature: feature, layout: $layout)
                                 Button {
-                                    store.setVisible(feature, true)
+                                    store.addCard(feature: feature, layout: layout)
                                     onDone()
                                 } label: {
-                                    PinkButtonLabel(title: "加入首頁",
-                                                    systemImage: "plus")
-                                }
-                                .buttonStyle(.plain)
+                                    PinkButtonLabel(title: "加入首頁", systemImage: "plus")
+                                }.buttonStyle(.plain)
                             }
-                        }
-                        .padding(14)
-                        .pinkBorderBox()
+                        }.padding(14).pinkBorderBox()
                     }
-                }
-                .padding()
+                }.padding()
             }
             .background(Theme.cream.ignoresSafeArea())
             .navigationTitle("加入功能卡")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { onDone() }
-                        .foregroundStyle(Theme.pink)
+                    Button("取消") { onDone() }.foregroundStyle(Theme.pink)
                 }
             }
-        }
-        .tint(Theme.pink)
+        }.tint(Theme.pink)
     }
 }
 
