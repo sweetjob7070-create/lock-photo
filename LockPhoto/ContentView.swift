@@ -231,15 +231,87 @@ struct ContentView: View {
         return [home] + customs + [settings]
     }
 
+    /// 液態玻璃透鏡:複製一份快捷列內容,以手指位置為錨點放大 1.35 倍,
+    /// 用圓形遮罩裁出泡泡,泡泡內圖標文字被放大,跟著手指連續移動。
+    @ViewBuilder
+    private func shortcutLens(width: CGFloat, slot: CGFloat) -> some View {
+        if let dragX, menuIndex == nil {
+            let diameter: CGFloat = 98  // 約列高 76 的 1.3 倍
+            let centerY: CGFloat = 38
+            ZStack {
+                // 放大後的內容(透鏡裡看到的)
+                HStack(spacing: 0) {
+                    ForEach(Array(shortcutItems.enumerated()), id: \.offset) { index, item in
+                        let highlighted = selectedTab == item.tag
+                            || Int(dragX / slot) == index
+                        ZStack {
+                            Capsule()
+                                .fill(highlighted ? Theme.soft : Color.clear)
+                                .frame(width: min(slot - 8, 64), height: 58)
+                            VStack(spacing: 2) {
+                                Image(systemName: item.systemImage)
+                                    .font(.title3)
+                                    .frame(height: 26)
+                                Text(item.title)
+                                    .font(.caption2)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
+                            }
+                            .foregroundStyle(highlighted ? Theme.pink : Theme.muted)
+                        }
+                        .frame(width: slot, height: 64)
+                    }
+                }
+                .frame(width: width, height: 76)
+                .scaleEffect(1.35,
+                             anchor: UnitPoint(x: dragX / width, y: 0.5))
+                .mask {
+                    Circle()
+                        .frame(width: diameter, height: diameter)
+                        .position(x: dragX, y: centerY)
+                }
+                // 玻璃泡泡:半透明、高光、細邊框、輕陰影
+                Circle()
+                    .fill(
+                        RadialGradient(
+                            colors: [Color.white.opacity(0.28),
+                                     Color.white.opacity(0.06),
+                                     Color.white.opacity(0.16)],
+                            center: UnitPoint(x: 0.32, y: 0.28),
+                            startRadius: 4,
+                            endRadius: diameter * 0.62)
+                    )
+                    .overlay {
+                        Circle().stroke(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.85),
+                                          Color.white.opacity(0.25),
+                                          Theme.brownMarking.opacity(0.35)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing),
+                            lineWidth: 1.2)
+                    }
+                    .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
+                    .frame(width: diameter, height: diameter)
+                    .position(x: dragX, y: centerY)
+            }
+            .allowsHitTesting(false)
+            .transition(.scale(scale: 0.6).combined(with: .opacity))
+        }
+    }
+
     private var shortcutBar: some View {
         GeometryReader { geo in
             let slot = geo.size.width / CGFloat(shortcutItems.count)
-            HStack(spacing: 0) {
-                ForEach(Array(shortcutItems.enumerated()), id: \.offset) { index, item in
-                    shortcutButton(title: item.title, systemImage: item.systemImage,
-                                   tag: item.tag, index: index, slotWidth: slot)
-                        .frame(width: slot)
+            ZStack {
+                HStack(spacing: 0) {
+                    ForEach(Array(shortcutItems.enumerated()), id: \.offset) { index, item in
+                        shortcutButton(title: item.title, systemImage: item.systemImage,
+                                       tag: item.tag, index: index, slotWidth: slot)
+                            .frame(width: slot)
+                    }
                 }
+                shortcutLens(width: geo.size.width, slot: slot)
             }
             .contentShape(Rectangle())
             .gesture(
@@ -288,6 +360,8 @@ struct ContentView: View {
             )
         }
         .frame(height: 76)
+        .animation(.spring(response: 0.28, dampingFraction: 0.72),
+                   value: dragX == nil)
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .background(
@@ -330,26 +404,14 @@ struct ContentView: View {
     private func shortcutButton(title: String, systemImage: String,
                                 tag: Int, index: Int,
                                 slotWidth: CGFloat) -> some View {
-        // 放大鏡:依手指 x 與格子中心的連續距離計算,
-        // 手指下最大 1.45,鄰格次之,跟著手指平滑移動。
-        let scale: CGFloat = {
-            if let dragX {
-                let center = slotWidth * (CGFloat(index) + 0.5)
-                let distanceInSlots = abs(dragX - center) / slotWidth
-                return 1 + 0.45 * max(0, 1 - distanceInSlots / 1.6)
-            }
-            return selectedTab == tag ? 1.12 : 1.0
-        }()
-        let lift = -4 * (scale - 1) / 0.45
         let highlighted = selectedTab == tag
             || (dragX.map { Int($0 / slotWidth) } == index)
-        // 選中格淺奶茶橢圓底襯托圖標與標籤;滑動放大只放大橢圓底,
-        // 圖標與標籤保持原大小,跟手放大、放開切換不變。
+        // 選中格淺奶茶橢圓底襯托圖標與標籤;滑動放大由液態玻璃
+        // 透鏡泡泡呈現,本體圖標標籤不放大。
         return ZStack {
             Capsule()
                 .fill(highlighted ? Theme.soft : Color.clear)
                 .frame(width: min(slotWidth - 8, 64), height: 58)
-                .scaleEffect(scale)
             VStack(spacing: 2) {
                 Image(systemName: systemImage)
                     .font(.title3)
@@ -362,7 +424,6 @@ struct ContentView: View {
             .foregroundStyle(highlighted ? Theme.pink : Theme.muted)
         }
         .frame(height: 64)
-        .offset(y: lift)
         .contentShape(Rectangle())
         .accessibilityLabel(title)
         .accessibilityAddTraits(.isButton)
