@@ -1542,24 +1542,109 @@ struct SubscriptionsView: View {
 // 這段頁面顯示文字,交給 SubscriptionTextParser 解析匯入。
 
 private final class SubscriptionWebModel: NSObject, ObservableObject,
-    WKNavigationDelegate {
+    WKNavigationDelegate, WKScriptMessageHandler {
     let webView: WKWebView
     @Published var isLoading = true
     @Published var canGoBack = false
     @Published var canGoForward = false
+    /// 各 frame 回報的頁面文字 (key = frame 網址)。
+    /// Apple 訂閱內容可能在跨網域 iframe 裡,主 frame 的
+    /// evaluateJavaScript 讀不到;注入所有 frame 的 user script
+    /// 各自回報自己那一格的顯示文字,才讀得到。
+    private var frameTexts: [String: String] = [:]
+    private var frameOrder: [String] = []
 
     override init() {
         let configuration = WKWebViewConfiguration()
         // 用預設資料儲存,登入狀態(cookie)保留,下次不用重登;
         // 密碼本身不經 App,自動填入由系統處理。
         configuration.websiteDataStore = .default()
+        let controller = WKUserContentController()
+        // 每個 frame (含跨網域 iframe) 注入收集器:只讀顯示文字,
+        // 不讀 input/textarea 的值 (密碼欄位不會被讀)。
+        // 載入後與內容變動時回報,App 只留最新一份。
+        let collector = """
+        (function() {
+          if (window.__noahCollector) return;
+          window.__noahCollector = true;
+          function collect() {
+            try {
+              var lines = [];
+              function walk(root) {
+                var els = root.querySelectorAll('*');
+                for (var i = 0; i < els.length; i++) {
+                  var e = els[i];
+                  var tag = (e.tagName || '').toLowerCase();
+                  if (tag === 'input' || tag === 'textarea' ||
+                      tag === 'script' || tag === 'style' ||
+                      tag === 'noscript') continue;
+                  if (e.shadowRoot) walk(e.shadowRoot);
+                  if (e.children.length === 0) {
+                    var t = (e.innerText || e.textContent || '').trim();
+                    if (t) lines.push(t);
+                  }
+                }
+              }
+              if (document.body) walk(document.body);
+              var leaf = lines.join('\\n');
+              var whole = document.body ? (document.body.innerText || '') : '';
+              var text = leaf.length >= whole.length ? leaf : whole;
+              if (window.webkit && window.webkit.messageHandlers &&
+                  window.webkit.messageHandlers.noahPageText) {
+                window.webkit.messageHandlers.noahPageText.postMessage({
+                  href: location.href, text: text
+                });
+              }
+            } catch (err) {}
+          }
+          var timer = null;
+          function schedule() {
+            if (timer) clearTimeout(timer);
+            timer = setTimeout(collect, 600);
+          }
+          collect();
+          schedule();
+          try {
+            new MutationObserver(schedule).observe(
+              document.documentElement,
+              { childList: true, subtree: true, characterData: true });
+          } catch (err) {}
+          window.__noahCollectNow = collect;
+        })()
+        """
+        controller.addUserScript(WKUserScript(
+            source: collector, injectionTime: .atDocumentEnd,
+            forMainFrameOnly: false))
+        configuration.userContentController = controller
         webView = WKWebView(frame: .zero, configuration: configuration)
         super.init()
+        controller.add(self, name: "noahPageText")
         webView.navigationDelegate = self
         webView.allowsBackForwardNavigationGestures = true
         if let url = URL(
             string: "https://apps.apple.com/account/subscriptions") {
             webView.load(URLRequest(url: url))
+        }
+    }
+
+    deinit {
+        webView.configuration.userContentController
+            .removeScriptMessageHandler(forName: "noahPageText")
+    }
+
+    func userContentController(
+        _ userContentController: WKUserContentController,
+        didReceive message: WKScriptMessage
+    ) {
+        guard let body = message.body as? [String: Any],
+              let href = body["href"] as? String,
+              let text = body["text"] as? String,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return }
+        if frameTexts[href] == nil { frameOrder.append(href) }
+        // 同一 frame 只留最長 (最完整) 的一份,避免變動中途的半成品蓋掉
+        if text.count >= (frameTexts[href]?.count ?? 0) {
+            frameTexts[href] = text
         }
     }
 
@@ -1593,34 +1678,46 @@ private final class SubscriptionWebModel: NSObject, ObservableObject,
         canGoForward = webView.canGoForward
     }
 
-    /// 只讀頁面顯示文字,不讀表單欄位、不讀密碼。
-    /// innerText 會把卡片欄位黏成一行,改收集葉節點文字逐行回傳
-    /// (含 shadow DOM),名稱/方案/金額/日期各自成行給解析器。
-    func readPageText(completion: @escaping (String) -> Void) {
+    /// 收集所有 frame 的顯示文字:先叫主 frame 與同源 iframe
+    /// 立即回報一次,等一小段時間收齊,再合併回傳。
+    /// 回傳 (各 frame 文字陣列, 診斷說明)。
+    func readAllFrameTexts(
+        completion: @escaping ([String], String) -> Void
+    ) {
+        // 主 frame 立即收集;同源 iframe 直接遍歷讀,
+        // 跨網域 iframe 靠注入的 user script 自己回報。
         let script = """
         (function() {
-          var lines = [];
-          function walk(root) {
-            var els = root.querySelectorAll('*');
-            for (var i = 0; i < els.length; i++) {
-              var e = els[i];
-              if (e.shadowRoot) walk(e.shadowRoot);
-              if (e.children.length === 0) {
-                var t = (e.innerText || e.textContent || '').trim();
-                if (t) lines.push(t);
+          if (window.__noahCollectNow) window.__noahCollectNow();
+          var frames = document.querySelectorAll('iframe');
+          var sameOrigin = 0;
+          for (var i = 0; i < frames.length; i++) {
+            try {
+              var doc = frames[i].contentDocument;
+              if (doc && doc.defaultView &&
+                  doc.defaultView.__noahCollectNow) {
+                doc.defaultView.__noahCollectNow();
+                sameOrigin++;
               }
-            }
+            } catch (err) {}
           }
-          if (document.body) walk(document.body);
-          var leaf = lines.join('\\n');
-          var whole = document.body ? document.body.innerText : '';
-          var marker = /(續訂日期|將於\\d|到期)/;
-          return marker.test(leaf) ? leaf : whole;
+          return frames.length + '/' + sameOrigin;
         })()
         """
-        webView.evaluateJavaScript(script) { result, _ in
-            let text = result as? String ?? ""
-            DispatchQueue.main.async { completion(text) }
+        webView.evaluateJavaScript(script) { [weak self] result, error in
+            let frameInfo = result as? String ?? "?"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+                guard let self else { completion([], "頁面已關閉"); return }
+                let texts = self.frameOrder.compactMap { self.frameTexts[$0] }
+                let totalChars = texts.reduce(0) { $0 + $1.count }
+                var diag = "讀到\(texts.count)格文字共\(totalChars)字"
+                if let error {
+                    diag += ",主頁讀取錯誤:\(error.localizedDescription)"
+                } else {
+                    diag += ",iframe \(frameInfo)"
+                }
+                completion(texts, diag)
+            }
         }
     }
 }
@@ -1642,25 +1739,11 @@ struct SubscriptionWebImportView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                Text("在 Apple 官方頁面自行登入(Face ID 自動填入),登入後進到訂閱列表或某個訂閱的詳情頁,再按下方「解析此頁」。密碼只在 Apple 頁面輸入,不經諾雅方舟儲存;App 只讀取頁面顯示的文字來匯入訂閱。")
-                    .font(.footnote)
-                    .foregroundStyle(Theme.muted)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal)
-                    .padding(.vertical, 10)
                 if model.isLoading {
                     ProgressView()
                         .padding(.bottom, 8)
                 }
                 SubscriptionWebViewRepresentable(webView: model.webView)
-                if !statusMessage.isEmpty {
-                    Text(statusMessage)
-                        .font(.footnote)
-                        .foregroundStyle(Theme.pink)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal)
-                        .padding(.top, 8)
-                }
                 HStack(spacing: 14) {
                     Button { model.webView.goBack() } label: {
                         Image(systemName: "chevron.backward")
@@ -1674,6 +1757,14 @@ struct SubscriptionWebImportView: View {
                         Image(systemName: "arrow.clockwise")
                     }
                     Spacer()
+                    if !statusMessage.isEmpty {
+                        Text(statusMessage)
+                            .font(.footnote.bold())
+                            .foregroundStyle(statusMessage.hasPrefix("讀取成功")
+                                             ? Theme.brownMarking : Theme.pink)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                    }
                     Button { parseCurrentPage() } label: {
                         Label("解析此頁", systemImage: "doc.text.magnifyingglass")
                             .font(.subheadline.bold())
@@ -1684,6 +1775,8 @@ struct SubscriptionWebImportView: View {
                 .padding()
             }
             .background(Theme.cream.ignoresSafeArea())
+            .dimHelpHint(id: "subscriptionWebImport",
+                text: "在 Apple 官方頁面自行登入(Face ID 自動填入),登入後進到訂閱列表或某個訂閱的詳情頁,再按下方「解析此頁」。密碼只在 Apple 頁面輸入,不經諾雅方舟儲存;App 只讀取頁面顯示的文字來匯入訂閱。")
             .navigationTitle("網頁登入匯入")
             .navigationBarTitleDisplayMode(.inline)
             .topGlassBar()
@@ -1698,12 +1791,24 @@ struct SubscriptionWebImportView: View {
     private func parseCurrentPage() {
         isParsing = true
         statusMessage = ""
-        model.readPageText { text in
-            let parsed = SubscriptionTextParser.parse(text)
+        model.readAllFrameTexts { texts, diag in
+            // 每格文字分開解析再合併去重,避免不同 frame 的
+            // 導覽文字黏進訂閱卡片。
+            var all: [SubscriptionItem] = []
+            for text in texts {
+                all.append(contentsOf: SubscriptionTextParser.parse(text))
+            }
+            // 保險:全部合併成一段再解析一次 (內容被切在兩格時)
+            if all.isEmpty, texts.count > 1 {
+                all = SubscriptionTextParser.parse(
+                    texts.joined(separator: "\n---\n"))
+            }
+            let parsed = SubscriptionTextParser.deduplicated(all)
             isParsing = false
             if parsed.isEmpty {
-                statusMessage = "這一頁讀不到訂閱。請先登入,進到訂閱列表或訂閱詳情頁,再按「解析此頁」。"
+                statusMessage = "讀取失敗(\(diag))"
             } else {
+                statusMessage = "讀取成功"
                 onParsed(parsed)
                 dismiss()
             }

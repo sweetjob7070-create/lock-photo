@@ -90,6 +90,8 @@ final class CloudSyncStore: ObservableObject {
         ("shopping", "noah.shopping.v1"),
         ("inventory", "noah.inventory.v1"),
         ("period", "noah.period.v1"),
+        ("periodPill", "noah.period.pill.v1"),
+        ("periodSex", "noah.period.sex.v1"),
         ("notes", "noah.notes.v1"),
         ("milestones", "noah.milestones.v1"),
         ("subscriptions", "noah.subscriptions.v1"),

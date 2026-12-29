@@ -959,15 +959,15 @@ struct HomeFeatureCardView: View {
             .multilineTextAlignment(.center)
         } else if size == .medium {
             // 中卡拿掉「載具條碼」標題,只留圖片;去背背景填 App 底色。
-            // 圖片距卡邊框上下左右約 1.5mm (9pt):
-            // 外層 padding 14,故四邊往外擴 5
+            // 圖片大小以大卡為準,兩卡一致:同寬 (卡內寬)、同高 92。
+            // 中卡高 96、外層 padding 14,內容高 68,上下往外擴 12
+            // 讓圖片框高 92,跟大卡的 maxHeight 92 相同。
             if let image = SharedStore.loadImage() {
                 Image(uiImage: image).resizable().scaledToFit()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(maxWidth: .infinity, maxHeight: 92)
                     .background(Theme.cream)
                     .clipShape(RoundedRectangle(cornerRadius: 13))
-                    .padding(.horizontal, -5)
-                    .padding(.vertical, -5)
+                    .padding(.vertical, -12)
             } else {
                 Text("還沒設定圖片")
                     .font(.footnote).foregroundStyle(Theme.muted)
@@ -1304,7 +1304,7 @@ struct BackupView: View {
     @State private var showImportCode = false
     @State private var pendingImportURL: URL?
 
-    private let dataKeys = ["noah.notes.v1", "noah.vault.v1", "noah.diary.v1", "noah.expenses.v1", "noah.shopping.v1", "noah.inventory.v1", "noah.period.v1", "noah.milestones.v1", "noah.habits.v1", "noah.home.config.v1", "noah.income.entries.v1", "noah.income.identities.v1", "noah.feedback.drafts.v1", "noah.carrier.refresh.v1", "noah.subscriptions.v1", "noah.budget.v1"]
+    private let dataKeys = ["noah.notes.v1", "noah.vault.v1", "noah.diary.v1", "noah.expenses.v1", "noah.shopping.v1", "noah.inventory.v1", "noah.period.v1", "noah.period.pill.v1", "noah.period.sex.v1", "noah.milestones.v1", "noah.habits.v1", "noah.home.config.v1", "noah.income.entries.v1", "noah.income.identities.v1", "noah.feedback.drafts.v1", "noah.carrier.refresh.v1", "noah.subscriptions.v1", "noah.budget.v1"]
     /// 本機以 SecureStore 加密儲存的 key。匯出先解密再用備份碼加密,
     /// 匯入用這支手機的金鑰重新加密;絕不把本機密文原樣搬進備份,
     /// 否則換手機還原永遠解不開。
@@ -3464,6 +3464,25 @@ struct EventsCalendarView: View {
                     }
                 }
         )
+        .confirmationDialog(
+            menuDay.map { "\(NoahDate.text($0)) 登記" } ?? "登記",
+            isPresented: Binding(
+                get: { menuDay != nil },
+                set: { if !$0 { menuDay = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let day = menuDay {
+                ForEach(PeriodDayMark.allCases, id: \.self) { mark in
+                    Button(isMarked(mark, day)
+                           ? "✓ \(mark.title)(點按取消登記)"
+                           : mark.title) {
+                        onToggleMark(mark, day)
+                        menuDay = nil
+                    }
+                }
+            }
+            Button("關閉", role: .cancel) { menuDay = nil }
+        }
         .sheet(isPresented: $showingMonthPicker) {
             MonthYearPickerSheet(year: year, month: month) { y, m in
                 let jumped = NoahFloatingCalendar.jump(year: y, month: m)
@@ -6931,10 +6950,82 @@ struct PeriodRecord: Identifiable, Codable {
     var endDate: Date?
 }
 
+/// 點日期登記選單的種類:月經出血走 records (同步健康),
+/// 吃避孕藥/性行為只存本機日期標記,不進健康。
+enum PeriodDayMark: String, CaseIterable {
+    case period, pill, sex
+    var title: String {
+        switch self {
+        case .period: return "月經出血"
+        case .pill: return "吃避孕藥"
+        case .sex: return "性行為"
+        }
+    }
+}
+
 final class PeriodStore: ObservableObject {
     @Published var records: [PeriodRecord] = [] { didSet { save() } }
+    @Published var pillDays: [Date] = [] { didSet { saveMarks() } }
+    @Published var sexDays: [Date] = [] { didSet { saveMarks() } }
     private let key = "noah.period.v1"
+    private let pillKey = "noah.period.pill.v1"
+    private let sexKey = "noah.period.sex.v1"
     private var isLoading = false
+
+    private func loadMarks() {
+        let calendar = Calendar.current
+        func load(_ k: String) -> [Date] {
+            guard let data = UserDefaults.standard.data(forKey: k),
+                  let decoded = try? JSONDecoder().decode([Date].self, from: data)
+            else { return [] }
+            return Array(Set(decoded.map { calendar.startOfDay(for: $0) })).sorted()
+        }
+        isLoading = true
+        pillDays = load(pillKey)
+        sexDays = load(sexKey)
+        isLoading = false
+    }
+
+    private func saveMarks() {
+        guard !isLoading else { return }
+        if let data = try? JSONEncoder().encode(pillDays) {
+            UserDefaults.standard.set(data, forKey: pillKey)
+        }
+        if let data = try? JSONEncoder().encode(sexDays) {
+            UserDefaults.standard.set(data, forKey: sexKey)
+        }
+    }
+
+    func isMarked(_ mark: PeriodDayMark, on day: Date) -> Bool {
+        let target = Calendar.current.startOfDay(for: day)
+        switch mark {
+        case .period:
+            return records.contains {
+                target >= Calendar.current.startOfDay(for: $0.startDate)
+                    && target <= Calendar.current.startOfDay(
+                        for: $0.endDate ?? $0.startDate)
+            }
+        case .pill: return pillDays.contains(target)
+        case .sex: return sexDays.contains(target)
+        }
+    }
+
+    /// 避孕藥/性行為標記開關 (月經走 togglePeriodDay)。
+    func toggleMark(_ mark: PeriodDayMark, on day: Date) {
+        let target = Calendar.current.startOfDay(for: day)
+        guard target <= Calendar.current.startOfDay(for: Date()) else { return }
+        switch mark {
+        case .period: break
+        case .pill:
+            pillDays = pillDays.contains(target)
+                ? pillDays.filter { $0 != target }
+                : (pillDays + [target]).sorted()
+        case .sex:
+            sexDays = sexDays.contains(target)
+                ? sexDays.filter { $0 != target }
+                : (sexDays + [target]).sorted()
+        }
+    }
 
     init() {
         if let data = UserDefaults.standard.data(forKey: key),
@@ -6946,6 +7037,7 @@ final class PeriodStore: ObservableObject {
             // 每次進姨媽頁都讓健康同步與日曆重算爆量而閃退。
             if records.count != decoded.count { save() }
         }
+        loadMarks()
     }
 
     /// 正規化紀錄:日期取當天零點、結束早於開始就丟結束日、
@@ -7398,6 +7490,17 @@ struct PeriodView: View {
             to: Calendar.current.startOfDay(for: last.startDate))
     }
 
+    private func togglePeriodWithHealth(_ day: Date) {
+        if store.togglePeriodDay(day) {
+            Task { await PeriodHealthSync.requestAndSync(store: store) }
+        } else {
+            Task {
+                await PeriodHealthSync.deleteFromHealth(
+                    record: PeriodRecord(startDate: day, endDate: day))
+            }
+        }
+    }
+
     var body: some View {
         // 六時期圓環在上、預計經期日曆在下、紀錄列表最後
         List {
@@ -7411,9 +7514,20 @@ struct PeriodView: View {
             Section {
                 PeriodCalendarView(
                     records: sorted,
+                    pillDays: store.pillDays,
+                    sexDays: store.sexDays,
                     nextPredicted: nextPredicted,
                     averageCycleDays: info?.averageCycle ?? 28,
                     averageLength: info?.averageLength ?? 5,
+                    onToggleMark: { mark, day in
+                        // 避孕藥/性行為只存本機標記,不進健康。
+                        if mark == .period {
+                            togglePeriodWithHealth(day)
+                        } else {
+                            store.toggleMark(mark, on: day)
+                        }
+                    },
+                    isMarked: { mark, day in store.isMarked(mark, on: day) },
                     onToggleDay: { day in
                         // 點日期 toggle 經期並存檔;平均由 info 重算。
                         // 新增那天同步進 Apple 健康,取消那天只刪
@@ -7506,23 +7620,35 @@ struct PeriodView: View {
 // 姨媽來了浮動日曆:跟時光手帳一樣，今天這一週在第二排，標經期與預計經期
 struct PeriodCalendarView: View {
     let records: [PeriodRecord]
+    var pillDays: [Date] = []
+    var sexDays: [Date] = []
     let nextPredicted: Date?
     let averageCycleDays: Int
     let averageLength: Int
+    var onToggleMark: (PeriodDayMark, Date) -> Void = { _, _ in }
+    var isMarked: (PeriodDayMark, Date) -> Bool = { _, _ in false }
     let onToggleDay: (Date) -> Void
 
     @State private var selectedDay: Date
     @State private var weekOffset = 0
     @State private var showingMonthPicker = false
     @State private var lastSwipeEndedAt: Date?
+    @State private var menuDay: Date?
 
-    init(records: [PeriodRecord], nextPredicted: Date?,
+    init(records: [PeriodRecord], pillDays: [Date] = [], sexDays: [Date] = [],
+         nextPredicted: Date?,
          averageCycleDays: Int, averageLength: Int,
+         onToggleMark: @escaping (PeriodDayMark, Date) -> Void = { _, _ in },
+         isMarked: @escaping (PeriodDayMark, Date) -> Bool = { _, _ in false },
          onToggleDay: @escaping (Date) -> Void) {
         self.records = records
+        self.pillDays = pillDays
+        self.sexDays = sexDays
         self.nextPredicted = nextPredicted
         self.averageCycleDays = averageCycleDays
         self.averageLength = averageLength
+        self.onToggleMark = onToggleMark
+        self.isMarked = isMarked
         self.onToggleDay = onToggleDay
         _selectedDay = State(initialValue: Calendar.current.startOfDay(for: Date()))
     }
@@ -7666,22 +7792,34 @@ struct PeriodCalendarView: View {
 
                     Button {
                         selectedDay = day
-                        // 點日期記錄/取消那天是否經期(未來不記)。
-                        // 剛左右滑完的放手不算點按,避免誤切換。
+                        // 點日期跳登記選單(月經出血/吃避孕藥/性行為),
+                        // 不直接變經期。未來日期只選取不登記。
+                        // 剛左右滑完的放手不算點按,避免誤開選單。
                         let justSwiped = lastSwipeEndedAt.map {
                             Date().timeIntervalSince($0) < 0.4
                         } ?? false
                         if day <= today && !justSwiped {
-                            onToggleDay(day)
+                            menuDay = day
                         }
                     } label: {
                         VStack(spacing: 2) {
                             Text("\(calendar.component(.day, from: day))")
                                 .font(isToday ? .subheadline.bold() : .subheadline)
                                 .foregroundStyle(period ? Theme.cream : Theme.pink)
-                            Circle()
-                                .fill(period || predicted ? (period ? Theme.cream : Theme.pink) : Color.clear)
-                                .frame(width: 5, height: 5)
+                            HStack(spacing: 2) {
+                                Circle()
+                                    .fill(period || predicted ? (period ? Theme.cream : Theme.pink) : Color.clear)
+                                    .frame(width: 5, height: 5)
+                                if pillDays.contains(calendar.startOfDay(for: day)) {
+                                    Circle().fill(Theme.blueEye)
+                                        .frame(width: 5, height: 5)
+                                }
+                                if sexDays.contains(calendar.startOfDay(for: day)) {
+                                    Circle().fill(Theme.yellowEye)
+                                        .frame(width: 5, height: 5)
+                                }
+                            }
+                            .frame(height: 5)
                         }
                         .frame(maxWidth: .infinity)
                         .frame(height: 34)
@@ -7725,11 +7863,19 @@ struct PeriodCalendarView: View {
                         .frame(width: 10, height: 10)
                     Text("今天").font(.caption).foregroundStyle(Theme.pink)
                 }
+                HStack(spacing: 5) {
+                    Circle().fill(Theme.blueEye).frame(width: 8, height: 8)
+                    Text("避孕藥").font(.caption).foregroundStyle(Theme.pink)
+                }
+                HStack(spacing: 5) {
+                    Circle().fill(Theme.yellowEye).frame(width: 8, height: 8)
+                    Text("性行為").font(.caption).foregroundStyle(Theme.pink)
+                }
                 Spacer()
             }
             .padding(.top, 2)
 
-            Text("點日期可以記錄/取消那天是否經期,左右滑看前後月")
+            Text("點日期登記月經出血/吃避孕藥/性行為,左右滑看前後月")
                 .font(.caption2)
                 .foregroundStyle(Theme.muted)
                 .frame(maxWidth: .infinity, alignment: .leading)
