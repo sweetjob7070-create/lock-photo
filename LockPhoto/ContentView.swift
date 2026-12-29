@@ -119,15 +119,25 @@ extension View {
         }
     }
 
+    @ViewBuilder
+    func topGlassBar() -> some View {
+        if #available(iOS 26.0, *) {
+            // 跟下方快捷列一樣透:不墊實色/材質底,靠系統 scroll edge 玻璃
+            self.toolbarBackground(.hidden, for: .navigationBar)
+        } else {
+            self
+                .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+                .toolbarBackground(.visible, for: .navigationBar)
+        }
+    }
+
     func creamPage(title: String) -> some View {
         self
             .glassScrollEdge()
             .background(Theme.cream.ignoresSafeArea())
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
-            // 毛玻璃:內容捲到標題列底下時透透的,不再是一條實色奶白
-            .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
+            .topGlassBar()
             .keyboardDismissToolbar()
             .toolbar {
                 ToolbarItem(placement: .principal) {
@@ -721,6 +731,7 @@ struct HomeFeatureCardView: View {
         HStack(spacing: 6) {
             Image(systemName: feature.systemImage)
                 .foregroundStyle(accentColor)
+                .frame(width: 24, alignment: .center)
             Text(feature.title)
                 .font(.subheadline.bold())
                 .foregroundStyle(Theme.pink)
@@ -793,12 +804,15 @@ struct HomeFeatureCardView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .multilineTextAlignment(.center)
         } else if size == .medium {
-            // 中卡拿掉「載具條碼」標題,只留圖片 (白底留條碼安靜區)
+            // 中卡拿掉「載具條碼」標題,只留圖片;去背背景填 App 底色,
+            // 圖片放大到距卡邊框約 1mm (外層 padding 14,往外擴 11)
             if let image = SharedStore.loadImage() {
                 Image(uiImage: image).resizable().scaledToFit()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color.white)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .background(Theme.cream)
+                    .clipShape(RoundedRectangle(cornerRadius: 13))
+                    .padding(.horizontal, -11)
+                    .padding(.vertical, -11)
             } else {
                 Text("還沒設定圖片")
                     .font(.footnote).foregroundStyle(Theme.muted)
@@ -811,7 +825,7 @@ struct HomeFeatureCardView: View {
                 if let image = SharedStore.loadImage() {
                     Image(uiImage: image).resizable().scaledToFit()
                         .frame(maxWidth: .infinity, maxHeight: 92)
-                        .background(Color.white)
+                        .background(Theme.cream)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                 }
                 Spacer(minLength: 0)
@@ -823,7 +837,9 @@ struct HomeFeatureCardView: View {
                         .lineLimit(1).minimumScaleFactor(0.8)
                         .padding(.horizontal, 12).padding(.vertical, 8)
                         .background(Capsule().fill(Theme.pink))
-                }.buttonStyle(.plain)
+                }
+                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity, alignment: .center)
             }
         }
     }
@@ -837,17 +853,8 @@ struct HomeFeatureCardView: View {
                 records: decode([PeriodRecord].self, key: "noah.period.v1") ?? [])
             : nil
         if size == .small {
-            // 小卡:沒標題插畫墊底柔邊,文字置中
+            // 小卡:不放插圖,文字置中
             ZStack {
-                if let info {
-                    Color.clear
-                        .overlay {
-                            Image(info.phase.cardImageName)
-                                .resizable().scaledToFill()
-                        }
-                        .overlay(Theme.cream.opacity(0.45))
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                }
                 VStack(spacing: 3) {
                     HStack(spacing: 5) {
                         Image(systemName: feature.systemImage)
@@ -891,15 +898,10 @@ struct HomeFeatureCardView: View {
                 }
             }
         } else if size == .xlarge {
-            // 大卡:內容同小卡,下方有標題插畫
+            // 大卡:文字同一行放標題右邊靠右 (兩種狀態都顯示平均週期),
+            // 下方有標題插畫
             VStack(alignment: .leading, spacing: 6) {
-                titleRow()
-                ForEach(periodCardLines(info), id: \.self) { line in
-                    Text(line)
-                        .font(.footnote.bold())
-                        .foregroundStyle(Theme.muted)
-                        .lineLimit(1).minimumScaleFactor(0.75)
-                }
+                titleRow(trailing: periodLargeTrailing(info))
                 if let info {
                     Color.clear
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -935,6 +937,22 @@ struct HomeFeatureCardView: View {
             first = "已晚 \(abs(days)) 天"
         }
         return [first, "目前\(info.phase.title)"]
+    }
+
+    /// 大卡標題列右邊一行:非經期/濾泡前期=預計幾天後來+平均週期;
+    /// 經期/濾泡前期=還有幾天走 (0=預計今天走)+平均週期。
+    private func periodLargeTrailing(_ info: PeriodCycleInfo?) -> String? {
+        guard homeConfig.showPeriodCardOnHome, let info else { return nil }
+        let avg = "平均週期 \(info.averageCycle) 天"
+        if info.phase == .menstrual || info.phase == .follicularEarly {
+            let left = 7 - info.cycleDay
+            let first = left > 0 ? "還有 \(left) 天走" : "預計今天走"
+            return "\(first) · \(avg)"
+        }
+        let days = info.daysUntilNext
+        let first = days > 0 ? "預計 \(days) 天後來"
+            : (days == 0 ? "預計今天來" : "已晚 \(abs(days)) 天")
+        return "\(first) · \(avg)"
     }
 
     static func hms(_ seconds: Int) -> String {
@@ -3414,9 +3432,11 @@ struct BilingualDateTimeSheet: View {
                         String($0)
                     }
                 }
-                .frame(height: 200)
+                .frame(height: 260)
             }
 
+            // 選年月時日曆先收起來蓋住,選完 (收起滾輪) 再展開
+            if !showingMonthYearWheels {
             HStack(spacing: 0) {
                 ForEach(Array(weekdayNames.enumerated()), id: \.offset) { _, name in
                     VStack(spacing: 0) {
@@ -3459,6 +3479,7 @@ struct BilingualDateTimeSheet: View {
                             }
                     }
                 }
+            }
             }
         }
     }
@@ -4575,6 +4596,7 @@ struct MilestoneItem: Identifiable, Codable {
     var isCountdown: Bool
     var repeatUnit: String = "months"
     var repeatCount: Int = 1
+    var hasTime: Bool = false
     var imageFile: String?
     var eventIdentifier: String?
 
@@ -4597,6 +4619,7 @@ struct MilestoneItem: Identifiable, Codable {
         isCountdown = try container.decodeIfPresent(Bool.self, forKey: .isCountdown) ?? false
         repeatUnit = try container.decodeIfPresent(String.self, forKey: .repeatUnit) ?? "months"
         repeatCount = try container.decodeIfPresent(Int.self, forKey: .repeatCount) ?? 1
+        hasTime = try container.decodeIfPresent(Bool.self, forKey: .hasTime) ?? false
         imageFile = try container.decodeIfPresent(String.self, forKey: .imageFile)
         eventIdentifier = try container.decodeIfPresent(String.self, forKey: .eventIdentifier)
     }
@@ -4608,8 +4631,8 @@ struct MilestoneItem: Identifiable, Codable {
 
     func nextOccurrence(onOrAfter day: Date) -> Date {
         let calendar = Calendar.current
-        let target = calendar.startOfDay(for: day)
-        var occurrence = calendar.startOfDay(for: date)
+        let target = hasTime ? day : calendar.startOfDay(for: day)
+        var occurrence = hasTime ? date : calendar.startOfDay(for: date)
         var guardCount = 0
         while occurrence < target && guardCount < 10000 {
             guardCount += 1
@@ -4634,7 +4657,7 @@ struct MilestoneItem: Identifiable, Codable {
                 next = calendar.date(byAdding: .month, value: count, to: occurrence)
             }
             guard let next else { break }
-            occurrence = calendar.startOfDay(for: next)
+            occurrence = hasTime ? next : calendar.startOfDay(for: next)
         }
         return occurrence
     }
@@ -4643,7 +4666,17 @@ struct MilestoneItem: Identifiable, Codable {
         let calendar = Calendar.current
         let target = calendar.startOfDay(for: day)
         if isCountdown {
-            let next = nextOccurrence(onOrAfter: target)
+            let next = nextOccurrence(onOrAfter: hasTime ? day : target)
+            if hasTime {
+                let parts = calendar.dateComponents([.day, .hour, .minute],
+                                                    from: day, to: next)
+                let d = max(parts.day ?? 0, 0)
+                let h = max(parts.hour ?? 0, 0)
+                let m = max(parts.minute ?? 0, 0)
+                if d > 0 { return "還剩 \(d) 天 \(h) 小時" }
+                if h > 0 { return "還剩 \(h) 小時 \(m) 分" }
+                return m > 0 ? "還剩 \(m) 分" : "就是現在"
+            }
             let days = calendar.dateComponents([.day], from: target, to: next).day ?? 0
             return days == 0 ? "就是今天" : "還剩 \(days) 天"
         }
@@ -4664,7 +4697,10 @@ struct MilestoneItem: Identifiable, Codable {
     }
 
     var dateText: String {
-        NoahDate.text(date)
+        guard hasTime else { return NoahDate.text(date) }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm"
+        return "\(NoahDate.text(date)) \(formatter.string(from: date))"
     }
 }
 
@@ -4920,7 +4956,7 @@ enum MilestoneCalendarSync {
     private static let markerPrefix = "NoahArkMilestone:"
 
     static func marker(for item: MilestoneItem) -> String {
-        "\(markerPrefix)\(item.id.uuidString):\(item.isCountdown ? 1 : 0):\(item.repeatUnit):\(item.repeatCount)"
+        "\(markerPrefix)\(item.id.uuidString):\(item.isCountdown ? 1 : 0):\(item.repeatUnit):\(item.repeatCount):\(item.hasTime ? 1 : 0)"
     }
 
     static func parse(_ event: EKEvent) -> MilestoneItem? {
@@ -4934,11 +4970,14 @@ enum MilestoneCalendarSync {
         var item = MilestoneItem(
             id: id,
             name: event.title ?? "未命名",
-            date: Calendar.current.startOfDay(for: event.startDate),
+            date: (parts.count > 4 && parts[4] == "1")
+                ? event.startDate
+                : Calendar.current.startOfDay(for: event.startDate),
             isCountdown: parts[1] == "1",
             repeatUnit: parts[2],
             repeatCount: Int(parts[3]) ?? 1
         )
+        item.hasTime = parts.count > 4 && parts[4] == "1"
         item.eventIdentifier = event.calendarItemIdentifier
         return item
     }
@@ -5001,11 +5040,14 @@ enum MilestoneCalendarSync {
             event.calendar = MilestoneCalendarChoice.targetCalendar(in: store)
                 ?? store.defaultCalendarForNewEvents
         }
-        let start = Calendar.current.startOfDay(for: item.date)
+        let start = item.hasTime ? item.date
+            : Calendar.current.startOfDay(for: item.date)
         event.title = item.name
-        event.isAllDay = true
+        event.isAllDay = !item.hasTime
         event.startDate = start
-        event.endDate = Calendar.current.date(byAdding: .day, value: 1, to: start) ?? start
+        event.endDate = item.hasTime
+            ? (Calendar.current.date(byAdding: .hour, value: 1, to: start) ?? start)
+            : (Calendar.current.date(byAdding: .day, value: 1, to: start) ?? start)
         event.notes = marker(for: item)
         event.url = URL(string: "noahark://milestone/\(item.id.uuidString)")
         event.recurrenceRules = [recurrenceRule(for: item)]
@@ -5122,7 +5164,8 @@ struct MilestoneSectionView: View {
                         .font(.subheadline.bold())
                         .foregroundStyle(Theme.pink)
                         .lineLimit(1)
-                    Text(item.isCountdown ? "倒數日" : item.dateText)
+                    Text(item.hasTime ? item.dateText
+                         : (item.isCountdown ? "倒數日" : item.dateText))
                         .font(.caption2)
                         .foregroundStyle(Theme.pink)
                         .lineLimit(1)
@@ -5168,6 +5211,7 @@ struct MilestoneEditorView: View {
     @State private var isCountdown = false
     @State private var repeatUnit = "months"
     @State private var repeatCount = 1
+    @State private var hasTime = false
     @State private var imageFile: String?
     @State private var showingPhotoPicker = false
 
@@ -5190,10 +5234,17 @@ struct MilestoneEditorView: View {
                     .padding()
                     .pinkBorderBox()
 
+                Toggle("加時間", isOn: $hasTime)
+                    .font(.subheadline.bold())
+                    .foregroundStyle(Theme.pink)
+                    .tint(Theme.pink)
+                    .padding()
+                    .pinkBorderBox()
+
                 BilingualDateTimePicker(
                     title: isCountdown ? "第一次日期" : "開始日期",
                     date: $date,
-                    showsTime: false
+                    showsTime: hasTime
                 )
 
                 if isCountdown {
@@ -5232,7 +5283,9 @@ struct MilestoneEditorView: View {
                 Button {
                     var saved = item ?? MilestoneItem(name: "", date: date, isCountdown: isCountdown)
                     saved.name = name.isEmpty ? "未命名" : name
-                    saved.date = Calendar.current.startOfDay(for: date)
+                    saved.date = hasTime ? date
+                        : Calendar.current.startOfDay(for: date)
+                    saved.hasTime = hasTime
                     saved.isCountdown = isCountdown
                     saved.repeatUnit = repeatUnit
                     saved.repeatCount = repeatCount
@@ -5268,6 +5321,7 @@ struct MilestoneEditorView: View {
                 isCountdown = item.isCountdown
                 repeatUnit = item.repeatUnit
                 repeatCount = item.repeatCount
+                hasTime = item.hasTime
                 imageFile = item.imageFile
             } else {
                 date = defaultDay
@@ -6786,7 +6840,7 @@ struct PeriodPhaseRingView: View {
     let info: PeriodCycleInfo?
 
     private let diameter: CGFloat = 300
-    private let lineWidth: CGFloat = 26
+    private let lineWidth: CGFloat = 12
 
     var body: some View {
         VStack(spacing: 12) {
@@ -6850,14 +6904,14 @@ struct PeriodPhaseRingView: View {
         VStack(spacing: 2) {
             Image((info?.phase ?? .menstrual).titledImageName)
                 .resizable().scaledToFill()
-                .frame(width: 150, height: 150)
+                .frame(width: 168, height: 168)
                 .mask {
                     RadialGradient(
-                        colors: [.white, .white.opacity(0.9), .clear],
-                        center: .center, startRadius: 48, endRadius: 76)
+                        colors: [.white, .white.opacity(0.95), .clear],
+                        center: .center, startRadius: 72, endRadius: 84)
                 }
             if let info {
-                Text("週期第 \(info.cycleDay) 天 · \(info.phase.title)")
+                Text("\(info.cycleDay)天")
                     .font(.headline.bold())
                     .foregroundStyle(Theme.pink)
                     .lineLimit(1)

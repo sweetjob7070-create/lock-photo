@@ -55,7 +55,7 @@ struct AlbumAssetDetailView: View {
             .background(Theme.cream.ignoresSafeArea())
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(Theme.cream, for: .navigationBar)
+            .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
             .tint(Theme.pink)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
