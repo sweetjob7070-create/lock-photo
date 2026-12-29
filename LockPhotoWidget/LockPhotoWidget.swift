@@ -57,7 +57,6 @@ struct LockImageWidgetView: View {
                 // 系統把透明 PNG 當 template 染成一片空白。
                 Image(uiImage: image)
                     .renderingMode(.original)
-                    .carrierImageFullColor()
                     .resizable()
                     .scaledToFit()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -75,17 +74,6 @@ struct LockImageWidgetView: View {
     }
 }
 
-private extension Image {
-    /// iOS 18 起的染色/透明小工具模式預設會把圖片模板化;
-    /// 指定 fullColor 讓載具條碼圖片照原樣顯示。
-    func carrierImageFullColor() -> Image {
-        if #available(iOS 18.0, *) {
-            self.widgetAccentedRenderingMode(.fullColor)
-        } else {
-            self
-        }
-    }
-}
 
 struct LockImageWidget: Widget {
     let kind = "LockImageWidget"
