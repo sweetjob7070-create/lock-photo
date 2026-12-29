@@ -37,6 +37,14 @@ enum Theme {
     static let text = dynamic(light: 0x5B4032, dark: 0xFBF6EE)
     static let muted = dynamic(light: 0x9A7F6D, dark: 0xB7A48E)
     static let onPink = dynamic(light: 0xFFFFFF, dark: 0x211711)
+    // 首頁滿版底色卡專用:淺色與 cream/card/soft 相同不變;深色提亮,
+    // 與 App 背景 #171210 明顯區隔 (咖色框 #3A2C22、白底 #453325),
+    // 米白字對比仍 >11:1、muted 副字約 5:1。
+    static let homeCardFrameFill = dynamic(light: 0xFBF6EE, dark: 0x3A2C22)
+    static let homeCardWhiteFill = dynamic(light: 0xFFFFFF, dark: 0x453325)
+    static let homeCardWhiteBorder = dynamic(light: 0xF3E7D8, dark: 0x6B5540)
+    // 載具卡圖片去背底:淺色維持原 cream,深色跟白底卡填色一致不留黑框
+    static let homeCardWhiteImageBackdrop = dynamic(light: 0xFBF6EE, dark: 0x453325)
 
     static func hex(_ value: UInt32) -> Color {
         Color(
@@ -862,13 +870,11 @@ struct HomeFeatureCardView: View {
                    alignment: .topLeading)
             .padding(size == .tiny ? 12 : 14)
             .frame(height: fixedHeight)
-            .background(effectiveLayout.style == .brownFrame
-                        ? Theme.cream : Theme.card)
+            .background(effectiveLayout.style.fillColor)
             .clipShape(RoundedRectangle(cornerRadius: 16))
             .overlay {
                 RoundedRectangle(cornerRadius: 16)
-                    .stroke(effectiveLayout.style == .brownFrame
-                            ? Theme.pink : Theme.soft,
+                    .stroke(effectiveLayout.style.borderColor,
                             lineWidth: effectiveLayout.style == .brownFrame
                             ? 1.5 : 1)
             }
@@ -951,14 +957,14 @@ struct HomeFeatureCardView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .multilineTextAlignment(.center)
         } else if size == .medium {
-            // 中卡拿掉「載具條碼」標題,只留圖片;去背背景填 App 底色。
+            // 中卡拿掉「載具條碼」標題,只留圖片;去背背景填卡片底色。
             // 圖片大小以大卡為準,兩卡一致:同寬 (卡內寬)、同高 92。
             // 中卡高 96、外層 padding 14,內容高 68,上下往外擴 12
             // 讓圖片框高 92,跟大卡的 maxHeight 92 相同。
             if let image = SharedStore.loadImage() {
                 Image(uiImage: image).resizable().scaledToFit()
                     .frame(maxWidth: .infinity, maxHeight: 92)
-                    .background(Theme.cream)
+                    .background(effectiveLayout.style.imageBackdropColor)
                     .clipShape(RoundedRectangle(cornerRadius: 13))
                     .padding(.vertical, -12)
             } else {
@@ -973,7 +979,7 @@ struct HomeFeatureCardView: View {
                 if let image = SharedStore.loadImage() {
                     Image(uiImage: image).resizable().scaledToFit()
                         .frame(maxWidth: .infinity, maxHeight: 92)
-                        .background(Theme.cream)
+                        .background(effectiveLayout.style.imageBackdropColor)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                 }
                 Spacer(minLength: 0)
@@ -7165,16 +7171,15 @@ enum PeriodPhase: Int, CaseIterable {
         }
     }
 
-    /// 圓環六段貓咪色 (調亮版),依時期順序;末段用暖米色,
-    /// 不再跟底色一樣白到像段間白色小段
+    /// 圓環六段色,依時期順序;圖例圓點共用 phase.color,自動同步新色
     var colorHex: UInt32 {
         switch self {
-        case .menstrual: return 0xA67C5B       // 奶茶棕 (亮)
-        case .follicularEarly: return 0x93BCD3 // 藍眼 (亮)
-        case .follicularLate: return 0xD9AE4E  // 黃眼 (亮)
-        case .ovulation: return 0xE0A3B8       // 肉球粉 (亮)
-        case .lutealEarly: return 0xBFA48F     // 褐 (亮)
-        case .lutealLate: return 0xEAD9BE      // 暖米
+        case .menstrual: return 0xE05F77       // 月經期 #E05F77
+        case .follicularEarly: return 0xF57C00 // 濾泡前期 #F57C00
+        case .follicularLate: return 0xF9D423  // 濾泡後期 #F9D423
+        case .ovulation: return 0x7EC8E3       // 排卵期 #7EC8E3
+        case .lutealEarly: return 0x8D6E63     // 黃體前期 #8D6E63
+        case .lutealLate: return 0xF4C2C2      // 黃體後期 #F4C2C2
         }
     }
 
@@ -7286,7 +7291,7 @@ struct PeriodCycleInfo {
     }
 }
 
-/// 六時期圓環:六段貓咪色、鈴鐺指標、中間有標題插畫柔邊
+/// 六時期圓環:六段指定色、圓潤鈴鐺指標、中間有標題插畫窄柔邊
 struct PeriodPhaseRingView: View {
     let info: PeriodCycleInfo?
 
@@ -7299,8 +7304,8 @@ struct PeriodPhaseRingView: View {
                 // 底盤降低不透明並 blur 柔邊,跟頁面底色融合不留硬圈
                 Circle().fill(Theme.soft.opacity(0.35))
                     .blur(radius: 6)
-                // 模糊光暈層讓圓環邊緣化進底色,主層微透明再融一點
-                segments.blur(radius: 3).opacity(0.5)
+                // 模糊光暈層只留一點點,避免六色大段融合糊在一起
+                segments.blur(radius: 1.5).opacity(0.35)
                 segments.opacity(0.9)
                 center
                 if let info {
@@ -7336,8 +7341,9 @@ struct PeriodPhaseRingView: View {
         var acc = 0.0
         for (index, phase) in phases.enumerated() {
             let fraction = lengths[index] / total
-            // 漸層半寬:約半天角度,短段自動縮小避免色標順序倒置
-            let blend = min(0.02, fraction * 0.35)
+            // 漸層半寬只留一點點 (全圈 0.7%,交界總寬約 1.4%),
+            // 短段自動縮小避免色標順序倒置;不要大段融合
+            let blend = min(0.007, fraction * 0.25)
             stops.append(.init(color: phase.color,
                                location: acc + blend))
             stops.append(.init(color: phase.color,
@@ -7363,23 +7369,23 @@ struct PeriodPhaseRingView: View {
     private var center: some View {
         VStack(spacing: 2) {
             // 原圖比例完整顯示 (scaledToFit),矩形柔邊 mask:
-            // 橫、直兩道線性漸層相疊,四邊化開,不裁成圓形
+            // 橫、直兩道窄線性漸層相疊,四邊只化開一點,不裁成圓形
             Image((info?.phase ?? .menstrual).titledImageName)
                 .resizable().scaledToFit()
                 .frame(width: 196, height: 164)
                 .mask {
                     LinearGradient(
                         stops: [.init(color: .clear, location: 0.075),
-                                .init(color: .white, location: 0.15),
-                                .init(color: .white, location: 0.85),
+                                .init(color: .white, location: 0.115),
+                                .init(color: .white, location: 0.885),
                                 .init(color: .clear, location: 0.925)],
                         startPoint: .leading, endPoint: .trailing)
                 }
                 .mask {
                     LinearGradient(
                         stops: [.init(color: .clear, location: 0),
-                                .init(color: .white, location: 0.10),
-                                .init(color: .white, location: 0.90),
+                                .init(color: .white, location: 0.055),
+                                .init(color: .white, location: 0.945),
                                 .init(color: .clear, location: 1)],
                         startPoint: .top, endPoint: .bottom)
                 }
@@ -7407,15 +7413,28 @@ struct PeriodPhaseRingView: View {
         let angle = (fraction - 0.5 / Double(max(info.averageCycle, 1)))
             * 2 * Double.pi
         let radius = (diameter - lineWidth) / 2
-        return Image(systemName: "bell.fill")
-            .font(.system(size: 15, weight: .bold))
-            .foregroundStyle(Theme.pink)
-            .frame(width: 32, height: 32)
-            .background(Circle().fill(Theme.card))
-            .overlay { Circle().stroke(Theme.pink, lineWidth: 1.5) }
-            .shadow(color: Theme.pink.opacity(0.35), radius: 4, y: 2)
-            .position(x: diameter / 2 + radius * CGFloat(sin(angle)),
-                      y: diameter / 2 - radius * CGFloat(cos(angle)))
+        // 圓潤可愛鈴鐺:粉色漸層圓底 + 白色 bell.fill + 左上小高光,
+        // 不用蝴蝶結;白邊讓它在六色圓環上也看得清楚
+        return ZStack {
+            Circle()
+                .fill(LinearGradient(
+                    colors: [Theme.hex(0xF4C2C2), Theme.hex(0xE05F77)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing))
+            Circle()
+                .fill(Color.white.opacity(0.55))
+                .frame(width: 9, height: 9)
+                .offset(x: -8, y: -9)
+            Image(systemName: "bell.fill")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Color.white)
+                .shadow(color: Theme.hex(0xE05F77).opacity(0.45),
+                        radius: 1, y: 1)
+        }
+        .frame(width: 34, height: 34)
+        .overlay { Circle().stroke(Color.white, lineWidth: 2) }
+        .shadow(color: Theme.hex(0xE05F77).opacity(0.35), radius: 4, y: 2)
+        .position(x: diameter / 2 + radius * CGFloat(sin(angle)),
+                  y: diameter / 2 - radius * CGFloat(cos(angle)))
     }
 
     private var legend: some View {
@@ -7705,17 +7724,14 @@ struct PeriodCalendarView: View {
                 }
                 .buttonStyle(.plain)
                 Spacer()
-                // 點標題年月選月份(滾輪)
+                // 點標題年月選月份 (滾輪),標題旁不放下箭頭
                 Button { showingMonthPicker = true } label: {
-                    HStack(spacing: 4) {
-                        Text(NoahDate.monthTitle(year: year, month: month))
-                            .font(.subheadline.bold())
-                            .foregroundStyle(Theme.pink)
-                        Image(systemName: "chevron.down")
-                            .font(.caption2.bold())
-                            .foregroundStyle(Theme.pink)
-                    }
-                    .contentShape(Rectangle())
+                    Text(NoahDate.monthTitle(year: year, month: month))
+                        .font(.subheadline.bold())
+                        .foregroundStyle(Theme.pink)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 Spacer()

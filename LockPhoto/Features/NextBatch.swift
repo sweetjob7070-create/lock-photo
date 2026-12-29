@@ -301,8 +301,12 @@ final class SubscriptionStore: ObservableObject {
         }
     }
 
+    /// 每月總額依週期攤算:年/12、半年/6、季/3、月/1、週*52/12
+    /// (monthlyAmount = amount / cycle.months,週的 months 是 12/52)。
+    /// 已取消與金額未知(amount 0)不算。
     var monthlyTotal: Double {
-        items.filter { !$0.isCancelled }.reduce(0) { $0 + $1.monthlyAmount }
+        items.filter { !$0.isCancelled && $0.amount > 0 }
+            .reduce(0) { $0 + $1.monthlyAmount }
     }
 
     func upsert(_ item: SubscriptionItem) {
@@ -317,84 +321,80 @@ final class SubscriptionStore: ObservableObject {
         items.removeAll { $0.id == item.id }
     }
 
-    /// 匯入合併:同名更新方案/金額/週期/日期/取消狀態,不重複新增。
-    /// 同名多筆時用方案分辨;解析不到的金額(0)與日期(哨兵值)不蓋既有資料。
+    /// 匯入合併:詳情頁匯入合併到同名訂閱,不重複新增。
+    /// 合併鍵放寬(SubscriptionTextParser.isSameSubscription):
+    /// 同名、或方案包含名稱(詳情頁方案黏著 App 名)、
+    /// 或同到期日+同方案,都視為同一筆;金額/週期/日期/取消狀態
+    /// 更新到既有筆。解析不到的金額(0)與日期(哨兵值)不蓋既有資料。
+    /// 既有重複垃圾筆一併清掉:單字母名、未命名、App內購買直接移除
+    /// (能對到既有筆時先把金額/日期併過去);方案以名稱開頭黏連的,
+    /// 先剝掉名稱前綴再合併,重複筆因此消失、唯一一筆則保留清洗後的方案。
     /// 回傳實際合併/新增筆數。
     @discardableResult
     func mergeImported(_ imported: [SubscriptionItem]) -> Int {
         let unique = SubscriptionTextParser.deduplicated(imported)
         guard !unique.isEmpty else { return 0 }
-        // 清掉舊版解析誤產生的垃圾名稱,並把既有同名同方案重複筆合併成一筆。
+        // 先整理既有清單:清垃圾名、剝方案黏連前綴、合併重複筆。
         var updated: [SubscriptionItem] = []
-        for existing in items
-        where !SubscriptionTextParser.isJunkName(existing.name) {
-            let key = SubscriptionTextParser.normalizedKey(existing.name)
-                + "|" + SubscriptionTextParser.normalizedKey(existing.plan ?? "")
-            if !updated.contains(where: {
-                SubscriptionTextParser.normalizedKey($0.name) + "|"
-                    + SubscriptionTextParser.normalizedKey($0.plan ?? "") == key
-            }) {
-                updated.append(existing)
+        var junk: [SubscriptionItem] = []
+        for existing in items {
+            if SubscriptionTextParser.isJunkName(existing.name) {
+                junk.append(existing)
+                continue
+            }
+            let cleaned = SubscriptionTextParser.cleanedPlan(existing)
+            if let index = SubscriptionTextParser.matchIndex(
+                in: updated, for: cleaned) {
+                // 重複筆併入第一筆:金額/日期以重複筆帶的為準更新,
+                // 解析不到的欄位(金額 0、日期未知)不會蓋掉既有資料。
+                SubscriptionTextParser.applyImported(
+                    cleaned, to: &updated[index])
+            } else {
+                updated.append(cleaned)
             }
         }
+        // 垃圾名筆若能對到既有筆(方案含名稱/同到期日+同方案),
+        // 把它帶的金額/日期併過去再丟棄;對不到就直接清掉。
+        for item in junk {
+            if let index = SubscriptionTextParser.matchIndex(
+                in: updated, for: item) {
+                SubscriptionTextParser.applyImported(item, to: &updated[index])
+            }
+        }
+        var mergedCount = 0
         for incoming in unique {
-            let nameKey = SubscriptionTextParser.normalizedKey(incoming.name)
-            let sameName = updated.indices.filter {
-                SubscriptionTextParser.normalizedKey(updated[$0].name) == nameKey
+            if let index = SubscriptionTextParser.matchIndex(
+                in: updated, for: incoming) {
+                SubscriptionTextParser.applyImported(
+                    incoming, to: &updated[index])
+                mergedCount += 1
+            } else if !SubscriptionTextParser.isJunkName(incoming.name) {
+                updated.append(SubscriptionTextParser.cleanedPlan(incoming))
+                mergedCount += 1
             }
-            let index: Int?
-            if sameName.count <= 1 {
-                index = sameName.first
-            } else if let plan = incoming.plan, !plan.isEmpty {
-                // 同名多筆且方案對不上:是另一筆方案,新增不要蓋掉別人。
-                index = sameName.first(where: {
-                    SubscriptionTextParser.normalizedKey(updated[$0].plan ?? "")
-                        == SubscriptionTextParser.normalizedKey(plan)
-                })
-            } else {
-                index = sameName.first
-            }
-            if let index {
-                updated[index].name = incoming.name
-                if let plan = incoming.plan,
-                   !plan.trimmingCharacters(in: .whitespaces).isEmpty {
-                    updated[index].plan = plan
-                }
-                if incoming.amount > 0 {
-                    updated[index].amount = incoming.amount
-                    updated[index].cycle = incoming.cycle
-                    if let currency = incoming.currency {
-                        updated[index].currency = currency
-                    }
-                }
-                if incoming.hasKnownChargeDate {
-                    updated[index].nextChargeDate = incoming.nextChargeDate
-                }
-                updated[index].isCancelled = incoming.isCancelled
-                if incoming.isTrial {
-                    updated[index].isTrial = true
-                    updated[index].trialEndDate = incoming.trialEndDate
-                        ?? (incoming.hasKnownChargeDate ? incoming.nextChargeDate : nil)
-                }
-            } else {
-                updated.append(incoming)
-            }
+            // 垃圾名又對不到任何既有筆的匯入筆:丟棄,不新增。
         }
         items = updated
-        return unique.count
+        return mergedCount
     }
 
-    /// 網頁匯入專用:Apple 訂閱以這次「訂閱中」清單為準,
-    /// 之前誤匯入的未啟用筆數清掉;非 Apple 付款的手動筆數保留。
+    /// 網頁匯入專用。列表頁(多筆)以這次「訂閱中」清單為準:
+    /// 之前誤匯入的未啟用 Apple 筆清掉,對得到的既有 Apple 筆保留
+    /// 原筆合併更新(不換 id),非 Apple 付款的手動筆保留。
+    /// 詳情頁通常只有一筆:只合併更新那一筆,不清掉其他訂閱。
     @discardableResult
     func replaceAppleImported(_ imported: [SubscriptionItem]) -> Int {
         let unique = SubscriptionTextParser.deduplicated(imported)
         guard !unique.isEmpty else { return 0 }
-        let kept = items.filter {
-            $0.paymentMethod != "Apple"
-                && !SubscriptionTextParser.isJunkName($0.name)
+        if unique.count == 1 {
+            return mergeImported(unique)
         }
-        items = kept
+        items = items.filter { existing in
+            existing.paymentMethod != "Apple"
+                || unique.contains {
+                    SubscriptionTextParser.isSameSubscription(existing, $0)
+                }
+        }
         return mergeImported(unique)
     }
 
@@ -512,39 +512,157 @@ enum SubscriptionTextParser {
         return deduplicated(results)
     }
 
-    /// 同名同方案(或任一邊沒方案)視為同一筆,後者非空欄位蓋前者;
-    /// 同名不同方案保留兩筆。
+    /// 同一筆訂閱的判定(合併鍵放寬):同名、或方案包含名稱
+    /// (詳情頁方案黏著 App 名,例如名稱 Netflix、方案 Netflix個人方案;
+    /// 或名稱變單字母、方案才是 Netflix個人方案)、
+    /// 或同到期日+同方案,都視為同一筆。
+    static func isSameSubscription(
+        _ a: SubscriptionItem, _ b: SubscriptionItem) -> Bool {
+        matchScore(a, b) != nil
+    }
+
+    /// 符合程度,越高越優先合併;nil 表示不同筆。
+    private static func matchScore(
+        _ a: SubscriptionItem, _ b: SubscriptionItem) -> Int? {
+        let nameA = normalizedKey(a.name)
+        let nameB = normalizedKey(b.name)
+        let planA = normalizedKey(a.plan ?? "")
+        let planB = normalizedKey(b.plan ?? "")
+        if !nameA.isEmpty, nameA == nameB,
+           !isJunkName(a.name), !isJunkName(b.name) {
+            return (!planA.isEmpty && planA == planB) ? 100 : 80
+        }
+        if planContainsName(planKey: planA, nameKey: nameB)
+            || planContainsName(planKey: planB, nameKey: nameA) {
+            return 60
+        }
+        if a.hasKnownChargeDate, b.hasKnownChargeDate,
+           Calendar.current.isDate(a.nextChargeDate,
+                                   inSameDayAs: b.nextChargeDate),
+           !planA.isEmpty, !planB.isEmpty,
+           planA == planB
+            || (min(planA.count, planB.count) >= 3
+                && (planA.contains(planB) || planB.contains(planA))) {
+            return 40
+        }
+        return nil
+    }
+
+    private static func planContainsName(planKey: String, nameKey: String) -> Bool {
+        // 名稱太短(單字母垃圾名)不拿來比對,避免誤合併。
+        nameKey.count >= 2 && !planKey.isEmpty && planKey.contains(nameKey)
+    }
+
+    /// 在清單裡找最符合的同一筆(同名優先於方案含名稱,
+    /// 再優先於同到期日+同方案)。
+    static func matchIndex(
+        in items: [SubscriptionItem], for item: SubscriptionItem) -> Int? {
+        var best: (index: Int, score: Int)?
+        for (index, existing) in items.enumerated() {
+            guard let score = matchScore(existing, item) else { continue }
+            if best == nil || score > best!.score {
+                best = (index, score)
+            }
+        }
+        return best?.index
+    }
+
+    /// 方案以名稱開頭黏連(名稱 Netflix、方案 Netflix個人方案)。
+    static func isPlanStuckToName(name: String, plan: String?) -> Bool {
+        let nameKey = normalizedKey(name)
+        let planKey = normalizedKey(plan ?? "")
+        return nameKey.count >= 2 && planKey.count > nameKey.count
+            && planKey.hasPrefix(nameKey)
+    }
+
+    /// 剝掉方案開頭黏連的名稱:Netflix個人方案 -> 個人方案。
+    /// 方案只剩名稱本身時回 nil;沒有黏連時原樣回傳。
+    static func strippedPlan(plan: String, name: String) -> String? {
+        guard isPlanStuckToName(name: name, plan: plan)
+                || normalizedKey(plan) == normalizedKey(name),
+              normalizedKey(name).count >= 2 else {
+            return plan
+        }
+        // 逐字對掉名稱的字母/數字,中間的空白與符號(iCloud+ 的 +)跳過。
+        var remaining = Array(normalizedKey(name))
+        var index = plan.startIndex
+        while index < plan.endIndex, !remaining.isEmpty {
+            let character = plan[index]
+            if character.isLetter || character.isNumber {
+                guard character.lowercased() == String(remaining[0]) else {
+                    return plan
+                }
+                remaining.removeFirst()
+            }
+            index = plan.index(after: index)
+        }
+        guard remaining.isEmpty else { return plan }
+        let rest = String(plan[index...]).trimmingCharacters(
+            in: CharacterSet(charactersIn: " :・-–—+"))
+        return rest.isEmpty ? nil : rest
+    }
+
+    /// 清洗方案黏連:方案以名稱開頭時剝掉名稱前綴,空方案清成 nil。
+    static func cleanedPlan(_ item: SubscriptionItem) -> SubscriptionItem {
+        var copy = item
+        guard let plan = item.plan?
+            .trimmingCharacters(in: .whitespaces), !plan.isEmpty else {
+            copy.plan = nil
+            return copy
+        }
+        copy.plan = strippedPlan(plan: plan, name: item.name)
+        return copy
+    }
+
+    /// 把匯入筆的資料更新到既有筆:名稱(垃圾名不蓋)、方案(先剝黏連)、
+    /// 金額/週期/幣別、扣款/到期日、已取消與試用狀態。
+    /// 金額 0 與日期未知不蓋既有資料。
+    static func applyImported(
+        _ incoming: SubscriptionItem, to existing: inout SubscriptionItem) {
+        let existingName = existing.name
+        if !isJunkName(incoming.name) {
+            existing.name = incoming.name
+        }
+        if let plan = cleanedPlan(incoming).plan,
+           let stripped = strippedPlan(plan: plan, name: existingName),
+           !stripped.isEmpty {
+            existing.plan = stripped
+        }
+        if incoming.amount > 0 {
+            existing.amount = incoming.amount
+            existing.cycle = incoming.cycle
+            if let currency = incoming.currency {
+                existing.currency = currency
+            }
+        }
+        if incoming.hasKnownChargeDate {
+            existing.nextChargeDate = incoming.nextChargeDate
+        }
+        existing.isCancelled = incoming.isCancelled
+        if incoming.isTrial {
+            existing.isTrial = true
+            existing.trialEndDate = incoming.trialEndDate
+                ?? (incoming.hasKnownChargeDate ? incoming.nextChargeDate : nil)
+        }
+    }
+
+    /// 匯入清單內部去重:同一筆判定同 isSameSubscription,
+    /// 後者非空欄位蓋前者。垃圾名筆(單字母/未命名/App內購買)
+    /// 能對到清單內的正常筆時併過去;對不到但帶著方案的先保留,
+    /// 讓 mergeImported 能用方案含名稱/同到期日+同方案對到既有訂閱
+    /// (詳情頁單獨匯入時清單裡只有它自己),合併不到才丟棄,
+    /// 不會新增成重複垃圾筆。沒方案的垃圾名筆直接丟棄。
     static func deduplicated(_ items: [SubscriptionItem]) -> [SubscriptionItem] {
         var result: [SubscriptionItem] = []
-        for item in items where !isJunkName(item.name) {
-            let sameName = result.indices.filter {
-                normalizedKey(result[$0].name) == normalizedKey(item.name)
-            }
-            if let index = sameName.first(where: { existing in
-                let oldPlan = normalizedKey(result[existing].plan ?? "")
-                let newPlan = normalizedKey(item.plan ?? "")
-                return oldPlan.isEmpty || newPlan.isEmpty || oldPlan == newPlan
-            }) {
-                if let plan = item.plan, !plan.isEmpty {
-                    result[index].plan = plan
-                }
-                if item.amount > 0 {
-                    result[index].amount = item.amount
-                    result[index].cycle = item.cycle
-                    if let currency = item.currency {
-                        result[index].currency = currency
-                    }
-                }
-                if item.hasKnownChargeDate {
-                    result[index].nextChargeDate = item.nextChargeDate
-                }
-                result[index].isCancelled = item.isCancelled
-                if item.isTrial {
-                    result[index].isTrial = true
-                    result[index].trialEndDate = item.trialEndDate
-                }
-            } else {
-                result.append(item)
+        // 先放正常名筆,垃圾名筆才有對象可併。
+        let ordered = items.filter { !isJunkName($0.name) }
+            + items.filter { isJunkName($0.name) }
+        for item in ordered {
+            if let index = matchIndex(in: result, for: item) {
+                applyImported(item, to: &result[index])
+            } else if !isJunkName(item.name)
+                        || normalizedKey(item.plan ?? "").count >= 2 {
+                result.append(cleanedPlan(item))
             }
         }
         return result
@@ -885,8 +1003,15 @@ enum SubscriptionTextParser {
     /// 永遠不能當訂閱名稱的名字(舊版誤產生的垃圾名稱也靠這個清掉)。
     static func isJunkName(_ name: String) -> Bool {
         let compact = name.replacingOccurrences(of: " ", with: "")
-        if ["App內購買", "內購買", "未命名", "未命名訂閱", "取消訂閱"]
-            .contains(compact) {
+        if ["app內購買", "內購買", "未命名", "未命名訂閱", "取消訂閱"]
+            .contains(compact.lowercased()) {
+            return true
+        }
+        let key = normalizedKey(name)
+        if key.isEmpty { return true }
+        // 詳情頁誤解析出的單字母/單數字名稱(N、A、1)是垃圾筆。
+        if key.count == 1, let character = key.first,
+           character.isASCII, character.isLetter || character.isNumber {
             return true
         }
         // +100、-50 這類純增減數字不是名稱
@@ -1231,7 +1356,9 @@ struct SubscriptionsView: View {
     @State private var pickerItem: PhotosPickerItem?
     @State private var importedPreview: [SubscriptionItem] = []
     @State private var showingImportConfirm = false
-    @State private var showingShortcutGuide = false
+    /// 網頁匯入新手提示:按「知道了」後不再顯示。
+    @AppStorage("noah.subscriptions.webImportHintSeen")
+    private var webImportHintSeen = false
     @State private var showingWebImport = false
     @State private var webImportPreview: [SubscriptionItem] = []
     @State private var importIsWeb = false
@@ -1243,13 +1370,10 @@ struct SubscriptionsView: View {
                 summaryCard
                 updateSection
                 if store.items.isEmpty {
-                    Text("還沒有訂閱。用上面的更新訂閱、截圖匯入,或手動新增。")
+                    Text("還沒有訂閱。用上面的網頁登入匯入、截圖匯入,或手動新增。")
                         .foregroundStyle(Theme.muted)
                 } else {
-                    ForEach(store.items.sorted {
-                        ($0.hasKnownChargeDate ? $0.nextChargeDate : Date.distantFuture)
-                            < ($1.hasKnownChargeDate ? $1.nextChargeDate : Date.distantFuture)
-                    }) { item in
+                    ForEach(sortedItems) { item in
                         subscriptionRow(item)
                     }
                 }
@@ -1266,15 +1390,12 @@ struct SubscriptionsView: View {
         }
         .creamPage(title: "訂閱管理")
         .helpHint(id: "subscriptions",
-                  text: "Apple 不開放讀取你的訂閱清單。可以用「網頁登入匯入」在 Apple 官方頁面自行登入後解析此頁,或先點「加入更新訂閱捷徑」裝好捷徑,之後點「更新訂閱」逐個點進訂閱詳情更新。扣款前 3 天、試用到期前 2 天會提醒你。")
+                  text: "Apple 不開放讀取你的訂閱清單。可以用「網頁登入匯入」在 Apple 官方頁面自行登入後解析此頁,或用截圖匯入。點訂閱卡片就能編輯。扣款前 3 天、試用到期前 2 天會提醒你。")
         .sheet(isPresented: $showingNew) {
             SubscriptionEditorView(item: nil)
         }
         .sheet(item: $editing) { item in
             SubscriptionEditorView(item: item)
-        }
-        .sheet(isPresented: $showingShortcutGuide) {
-            shortcutGuide
         }
         .sheet(isPresented: $showingImportConfirm) {
             importConfirm
@@ -1294,6 +1415,20 @@ struct SubscriptionsView: View {
         }
         .onChange(of: pickerItem) { _, newItem in
             Task { await importScreenshot(newItem) }
+        }
+    }
+
+    /// 訂閱中在前依扣款日排序,已取消放後面(同樣依到期日)。
+    private var sortedItems: [SubscriptionItem] {
+        store.items.sorted { lhs, rhs in
+            if lhs.isCancelled != rhs.isCancelled {
+                return !lhs.isCancelled
+            }
+            let lhsDate = lhs.hasKnownChargeDate
+                ? lhs.nextChargeDate : Date.distantFuture
+            let rhsDate = rhs.hasKnownChargeDate
+                ? rhs.nextChargeDate : Date.distantFuture
+            return lhsDate < rhsDate
         }
     }
 
@@ -1318,54 +1453,44 @@ struct SubscriptionsView: View {
         }
     }
 
-    /// 「更新訂閱」捷徑的 iCloud 分享連結(加入捷徑用)。
-    private static let shortcutInstallURL =
-        "https://www.icloud.com/shortcuts/1de83d93ad2d48ea89e65425f53f5ba8"
-
     private var updateSection: some View {
         VStack(spacing: 10) {
-            Button { runUpdateShortcut() } label: {
-                PinkButtonLabel(title: "更新訂閱", systemImage: "arrow.triangle.2.circlepath")
-            }
             Button { showingWebImport = true } label: {
-                Label("網頁登入匯入", systemImage: "globe")
+                PinkButtonLabel(title: "網頁登入匯入", systemImage: "globe")
+            }
+            if !webImportHintSeen {
+                webImportHint
+            }
+            PhotosPicker(selection: $pickerItem, matching: .images) {
+                Label("截圖匯入", systemImage: "photo")
                     .font(.subheadline.bold())
                     .foregroundStyle(Theme.pink)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 12)
                     .pinkBorderBox()
-            }
-            Text("網頁登入匯入:在 Apple 官方頁面自行登入(Face ID 自動填入),登入後進到訂閱列表或詳情頁,按「解析此頁」就會讀取頁面文字匯入。密碼只在 Apple 頁面輸入,不經諾雅方舟儲存。")
-                .font(.footnote)
-                .foregroundStyle(Theme.muted)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button { openShortcutInstallPage() } label: {
-                Label("加入更新訂閱捷徑", systemImage: "square.and.arrow.down")
-                    .font(.subheadline.bold())
-                    .foregroundStyle(Theme.pink)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .pinkBorderBox()
-            }
-            HStack(spacing: 10) {
-                PhotosPicker(selection: $pickerItem, matching: .images) {
-                    Label("截圖匯入", systemImage: "photo")
-                        .font(.subheadline.bold())
-                        .foregroundStyle(Theme.pink)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .pinkBorderBox()
-                }
-                Button { showingShortcutGuide = true } label: {
-                    Label("捷徑教學", systemImage: "wand.and.stars")
-                        .font(.subheadline.bold())
-                        .foregroundStyle(Theme.pink)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .pinkBorderBox()
-                }
             }
         }
+    }
+
+    /// 新手提示卡(變暗底色):說明網頁登入匯入怎麼用,
+    /// 按「知道了」後不再顯示。
+    private var webImportHint: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "lightbulb")
+                .foregroundStyle(Theme.muted)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("第一次用?點「網頁登入匯入」,在 Apple 官方頁面自行登入(Face ID 自動填入),進到訂閱列表或某個訂閱的詳情頁後按「解析此頁」,就會自動讀取頁面文字匯入。密碼只在 Apple 頁面輸入,不經諾雅方舟儲存。")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button("知道了") { webImportHintSeen = true }
+                    .font(.footnote.bold())
+                    .foregroundStyle(Theme.pink)
+            }
+        }
+        .padding(12)
+        .background(Theme.soft.opacity(0.65))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
     private func subscriptionRow(_ item: SubscriptionItem) -> some View {
@@ -1405,19 +1530,14 @@ struct SubscriptionsView: View {
             Text(subscriptionDateText(item))
                 .font(.footnote)
                 .foregroundStyle(Theme.muted)
-            HStack(spacing: 10) {
-                Button("編輯") { editing = item }
-                    .font(.footnote.bold())
-                    .foregroundStyle(Theme.pink)
-                if item.recordToExpense && !item.isCancelled {
-                    Button("記到天天記帳") {
-                        statusMessage = store.recordChargeToExpense(item)
-                            ? "已記到天天記帳"
-                            : "這一期已經記過了,不重複記"
-                    }
-                    .font(.footnote.bold())
-                    .foregroundStyle(Theme.pink)
+            if item.recordToExpense && !item.isCancelled {
+                Button("記到天天記帳") {
+                    statusMessage = store.recordChargeToExpense(item)
+                        ? "已記到天天記帳"
+                        : "這一期已經記過了,不重複記"
                 }
+                .font(.footnote.bold())
+                .foregroundStyle(Theme.pink)
             }
         }
         .padding(14)
@@ -1427,6 +1547,8 @@ struct SubscriptionsView: View {
             RoundedRectangle(cornerRadius: 16).stroke(Theme.soft, lineWidth: 1)
         }
         .opacity(item.isCancelled ? 0.65 : 1)
+        .contentShape(RoundedRectangle(cornerRadius: 16))
+        .onTapGesture { editing = item }
     }
 
     private var importConfirm: some View {
@@ -1434,7 +1556,11 @@ struct SubscriptionsView: View {
             List {
                 ForEach(importedPreview) { item in
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(item.name).font(.headline)
+                        // 詳情頁誤解析的單字母名:預覽改顯示方案,
+                        // 匯入時會合併到同名既有訂閱,不會新增垃圾筆。
+                        Text(SubscriptionTextParser.isJunkName(item.name)
+                             ? (item.plan ?? item.name) : item.name)
+                            .font(.headline)
                         Text(importPreviewText(item))
                             .font(.footnote)
                             .foregroundStyle(Theme.muted)
@@ -1461,55 +1587,6 @@ struct SubscriptionsView: View {
         }
     }
 
-    private var shortcutGuide: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                Text("「更新訂閱」捷徑教學")
-                    .font(.title3.bold())
-                    .foregroundStyle(Theme.pink)
-                Text("捷徑只要加入一次。之後在這頁點「更新訂閱」,捷徑會打開 Apple 訂閱列表,你逐個點進每個訂閱的詳情頁讓它截圖辨識,全部做完會自動跳回諾雅方舟更新金額、方案、續訂/到期日期和已取消狀態。")
-                    .foregroundStyle(Theme.text)
-                ForEach(Array(guideSteps.enumerated()), id: \.offset) { index, step in
-                    HStack(alignment: .top, spacing: 10) {
-                        Text("\(index + 1)")
-                            .font(.headline.bold())
-                            .foregroundStyle(Theme.cream)
-                            .frame(width: 26, height: 26)
-                            .background(Theme.pink)
-                            .clipShape(Circle())
-                        Text(step)
-                            .foregroundStyle(Theme.text)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-                Button { openShortcutInstallPage() } label: {
-                    PinkButtonLabel(title: "加入更新訂閱捷徑",
-                                    systemImage: "square.and.arrow.down")
-                }
-            }
-            .padding()
-        }
-        .background(Theme.cream.ignoresSafeArea())
-    }
-
-    private var guideSteps: [String] {
-        [
-            "點這頁的「加入更新訂閱捷徑」,在開啟的頁面點「加入捷徑」(只要加入一次,已經加入過就跳過這步)",
-            "回到諾雅方舟訂閱管理,點「更新訂閱」",
-            "捷徑會打開 Apple 訂閱列表,點第一個訂閱,進到它的詳情頁",
-            "在詳情頁等手機震動一下,表示截圖辨識完成;震動前不要返回",
-            "返回訂閱列表,捷徑問要不要繼續時選「繼續」",
-            "點下一個訂閱進詳情頁,等震動,再返回選「繼續」,每個訂閱都這樣重複",
-            "最後一個訂閱做完返回後選「完成」,捷徑會把全部詳情文字傳回諾雅方舟,自動更新訂閱清單",
-        ]
-    }
-
-    private func openShortcutInstallPage() {
-        if let url = URL(string: Self.shortcutInstallURL) {
-            UIApplication.shared.open(url)
-        }
-    }
-
     private func subscriptionDateText(_ item: SubscriptionItem) -> String {
         if item.isCancelled {
             return item.hasKnownChargeDate
@@ -1531,20 +1608,6 @@ struct SubscriptionsView: View {
                      ? NoahDate.text(item.nextChargeDate) : "日期未知")
         if item.isCancelled { parts.append("已取消") }
         return parts.joined(separator: "・")
-    }
-
-    private func runUpdateShortcut() {
-        let name = "更新訂閱".addingPercentEncoding(
-            withAllowedCharacters: .urlQueryAllowed) ?? "更新訂閱"
-        guard let url = URL(string: "shortcuts://run-shortcut?name=\(name)") else {
-            showingShortcutGuide = true
-            return
-        }
-        UIApplication.shared.open(url) { success in
-            if !success {
-                Task { @MainActor in showingShortcutGuide = true }
-            }
-        }
     }
 
     private func importScreenshot(_ item: PhotosPickerItem?) async {

@@ -141,6 +141,18 @@ enum HomeCardStyle: String, Codable, CaseIterable {
     case brownFrame
     case white
     var title: String { self == .brownFrame ? "咖色框" : "白底" }
+    /// 滿版底色:深色提亮與 App 背景 #171210 區隔,淺色維持原色。
+    var fillColor: Color {
+        self == .brownFrame ? Theme.homeCardFrameFill : Theme.homeCardWhiteFill
+    }
+    /// 邊框:咖色框維持 Theme.pink;白底深色改 #6B5540 明顯邊框。
+    var borderColor: Color {
+        self == .brownFrame ? Theme.pink : Theme.homeCardWhiteBorder
+    }
+    /// 卡內圖片去背底色 (載具卡):淺色原 cream 不變,深色同卡片填色。
+    var imageBackdropColor: Color {
+        self == .brownFrame ? Theme.homeCardFrameFill : Theme.homeCardWhiteImageBackdrop
+    }
 }
 
 struct HomeCardLayout: Codable, Equatable {
@@ -840,16 +852,16 @@ struct HomeCardStylePickerView: View {
             VStack(spacing: 3) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 7)
-                        .fill(style == .brownFrame ? Theme.cream : Theme.card)
+                        .fill(style.fillColor)
                     RoundedRectangle(cornerRadius: 7)
-                        .stroke(style == .brownFrame ? Theme.pink : Theme.soft,
+                        .stroke(style.borderColor,
                                 lineWidth: style == .brownFrame ? 1.5 : 1)
                     VStack(spacing: 2) {
                         Image(systemName: feature.systemImage)
                             .font(.system(size: size == .tiny ? 9 : 12))
                             .foregroundStyle(Theme.pink)
                         if size != .tiny {
-                            Capsule().fill(Theme.soft)
+                            Capsule().fill(Theme.homeCardWhiteBorder)
                                 .frame(width: width * 0.55, height: 4)
                         }
                     }
@@ -899,9 +911,9 @@ struct HomeCardLayoutPickerView: View {
             VStack(spacing: 3) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 7)
-                        .fill(style == .brownFrame ? Theme.cream : Theme.card)
+                        .fill(style.fillColor)
                     RoundedRectangle(cornerRadius: 7)
-                        .stroke(style == .brownFrame ? Theme.pink : Theme.soft,
+                        .stroke(style.borderColor,
                                 lineWidth: style == .brownFrame ? 1.5 : 1)
                     Image(systemName: feature.systemImage)
                         .font(.system(size: size == .tiny ? 9 : 12))
