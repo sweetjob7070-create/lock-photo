@@ -7900,8 +7900,14 @@ enum PeriodHealthSync {
                         value: HKCategoryValueMenstrualFlow.unspecified.rawValue,
                         start: day,
                         end: sampleEnd,
-                        // 標記是諾雅方舟自己寫的,刪除時只刪自己的
-                        metadata: ["noahArkPeriod": true]
+                        // menstrualFlow 必須帶 HKMetadataKeyMenstrualCycleStart,
+                        // 缺了 _validateForCreation 直接拋例外閃退
+                        // (2026-12-29 第二份 crash log)。紀錄第一天 true,其餘 false。
+                        // noahArkPeriod 標記自己寫的,刪除時只刪自己的。
+                        metadata: [
+                            HKMetadataKeyMenstrualCycleStart: day == start,
+                            "noahArkPeriod": true
+                        ]
                     ))
                 }
                 day = calendar.date(byAdding: .day, value: 1, to: day) ?? end.addingTimeInterval(86400)
