@@ -37,13 +37,14 @@ enum Theme {
     static let text = dynamic(light: 0x5B4032, dark: 0xFBF6EE)
     static let muted = dynamic(light: 0x9A7F6D, dark: 0xB7A48E)
     static let onPink = dynamic(light: 0xFFFFFF, dark: 0x211711)
-    // 首頁滿版底色卡專用:淺色與 cream/card/soft 相同不變;深色提亮,
-    // 與 App 背景 #171210 明顯區隔 (咖色框 #3A2C22、白底 #453325),
-    // 米白字對比仍 >11:1、muted 副字約 5:1。
+    // 首頁卡深色對比只改滿版底色(咖色框)卡:淺色與 cream 相同不變,
+    // 深色提亮為 #3A2C22,與 App 背景 #171210 明顯區隔。
+    // 白底卡還原原色 (card 填色 / soft 邊框),上一批誤改的
+    // 提亮填色與邊框不要再用。
     static let homeCardFrameFill = dynamic(light: 0xFBF6EE, dark: 0x3A2C22)
-    static let homeCardWhiteFill = dynamic(light: 0xFFFFFF, dark: 0x453325)
-    static let homeCardWhiteBorder = dynamic(light: 0xF3E7D8, dark: 0x6B5540)
-    // 載具卡圖片去背底:淺色維持原 cream,深色跟白底卡填色一致不留黑框
+    static let homeCardWhiteFill = dynamic(light: 0xFFFFFF, dark: 0x261D18)
+    static let homeCardWhiteBorder = dynamic(light: 0xF3E7D8, dark: 0x33271F)
+    // 載具卡圖片去背底:不動,維持原值 (淺色 cream / 深色原填色)
     static let homeCardWhiteImageBackdrop = dynamic(light: 0xFBF6EE, dark: 0x453325)
 
     static func hex(_ value: UInt32) -> Color {
@@ -1222,7 +1223,7 @@ struct HomeFeatureCardView: View {
             let store = SubscriptionStore.shared
             let active = store.items.filter { !$0.isCancelled }
             if active.isEmpty { return ["還沒有訂閱"] }
-            return ["每月 NT$ \(Int(store.monthlyTotal.rounded()))"]
+            return ["當月 NT$ \(Int(store.totalCharged(inMonthContaining: Date()).rounded()))"]
         case .settings:
             return ["首頁、鎖定、備份"]
         }
@@ -6187,21 +6188,39 @@ struct ExpenseView: View {
     private var monthIncome: Double { monthItems.filter(\.isIncome).reduce(0) { $0 + $1.amount } }
     private var monthExpense: Double { monthItems.filter { !$0.isIncome }.reduce(0) { $0 + $1.amount } }
 
+    /// 記帳頁專用小按鈕:固定奶茶暖棕 #7A563E 白字(深色不再變大白鈕),
+    /// 無 shadow 發光,高度比 PinkButtonLabel 矮一截。
+    private func expenseActionLabel(title: String,
+                                    systemImage: String) -> some View {
+        Label(title, systemImage: systemImage)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .font(.subheadline.bold())
+            .foregroundStyle(Color.white)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .background(Theme.hex(0x7A563E))
+            .clipShape(Capsule())
+    }
+
     private var expenseHeader: some View {
-        VStack(spacing: 14) {
-            NavigationLink {
-                LockGateView(feature: .income) { IncomeHomeView() }
-                    .lockPrompt(for: .income)
-            } label: {
-                PinkButtonLabel(title: "薪水計算", systemImage: "banknote")
+        VStack(spacing: 12) {
+            HStack(spacing: 12) {
+                NavigationLink {
+                    LockGateView(feature: .income) { IncomeHomeView() }
+                        .lockPrompt(for: .income)
+                } label: {
+                    expenseActionLabel(title: "薪水計算",
+                                       systemImage: "banknote")
+                }
+
+                NavigationLink { BudgetView() } label: {
+                    expenseActionLabel(title: "預算管理",
+                                       systemImage: "chart.pie.fill")
+                }
             }
             .padding(.horizontal)
             .padding(.top, 12)
-
-            NavigationLink { BudgetView() } label: {
-                PinkButtonLabel(title: "預算管理", systemImage: "chart.pie.fill")
-            }
-            .padding(.horizontal)
 
             HStack(spacing: 12) {
                 summaryCard(title: "本月收入", amount: monthIncome)
@@ -6209,14 +6228,14 @@ struct ExpenseView: View {
                 summaryCard(title: "本月結餘", amount: monthIncome - monthExpense)
             }
             .padding(.horizontal)
-            .padding(.top, 12)
             .padding(.bottom, 12)
         }
-        .background { GlassBarBackground() }
+        // 實色底,不用玻璃:玻璃透光 + 小卡方角會在深色出現黑角發光。
+        .background(Theme.cream)
     }
 
     var body: some View {
-        // 表頭固定在頂部玻璃條裡,記帳列表捲到表頭和標題玻璃下。
+        // 表頭固定在頂部實色奶茶底裡,記帳列表在表頭下方捲動。
         Group {
             if sorted.isEmpty {
                 VStack {
@@ -6284,18 +6303,25 @@ struct ExpenseView: View {
         }
     }
 
+    /// 三張本月小卡:奶茶卡 (白/深咖 card 底 + soft 邊框),
+    /// 底色先裁圓角再描邊,不留方角黑角;無 shadow/glass。
     private func summaryCard(title: String, amount: Double) -> some View {
         VStack(spacing: 6) {
             Text(title)
                 .font(.caption2)
-                .foregroundStyle(Theme.pink)
+                .foregroundStyle(Theme.muted)
             Text(formatAmount(amount))
                 .font(.subheadline.bold())
-                .foregroundStyle(Theme.pink)
+                .foregroundStyle(Theme.text)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 12)
-        .pinkBorderBox()
+        .background(Theme.card)
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16)
+                .stroke(Theme.soft, lineWidth: 1)
+        }
     }
 
     private func formatAmount(_ amount: Double) -> String {
@@ -6355,12 +6381,16 @@ struct ExpenseEditorView: View {
                         } label: {
                             Text(name)
                                 .font(.footnote.bold())
-                                .foregroundStyle(category == name ? Theme.cream : Theme.pink)
+                                .foregroundStyle(category == name ? Color.white : Theme.text)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 10)
-                                .background(category == name ? Theme.pink : Theme.cream)
+                                .background(category == name ? Theme.hex(0x7A563E) : Theme.card)
                                 .clipShape(Capsule())
-                                .overlay { Capsule().stroke(Theme.pink, lineWidth: 1.5) }
+                                .overlay {
+                                    Capsule().stroke(category == name
+                                                     ? Theme.hex(0x7A563E)
+                                                     : Theme.soft, lineWidth: 1)
+                                }
                         }
                     }
                 }
@@ -6393,16 +6423,21 @@ struct ExpenseEditorView: View {
         .background(Theme.cream.ignoresSafeArea())
     }
 
+    /// 支出/收入切換:選中固定奶茶暖棕 #7A563E 白字(深色不再變大白鈕),
+    /// 未選中奶茶卡底;縮小高度,無 shadow。
     private func typeButton(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
                 .font(.subheadline.bold())
-                .foregroundStyle(selected ? Theme.cream : Theme.pink)
+                .foregroundStyle(selected ? Color.white : Theme.text)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
-                .background(selected ? Theme.pink : Theme.cream)
+                .padding(.vertical, 9)
+                .background(selected ? Theme.hex(0x7A563E) : Theme.card)
                 .clipShape(Capsule())
-                .overlay { Capsule().stroke(Theme.pink, lineWidth: 1.5) }
+                .overlay {
+                    Capsule().stroke(selected ? Theme.hex(0x7A563E)
+                                     : Theme.soft, lineWidth: 1)
+                }
         }
     }
 }

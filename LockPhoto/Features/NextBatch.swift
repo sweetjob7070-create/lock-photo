@@ -211,30 +211,70 @@ struct MilestonesView: View {
 // MARK: - 訂閱管理
 
 enum SubscriptionCycle: String, Codable, CaseIterable {
+    case daily = "每天"
     case weekly = "每週"
+    case biweekly = "每雙週"
     case monthly = "每月"
+    case bimonthly = "每雙月"
     case quarterly = "每季"
     case halfYearly = "每半年"
     case yearly = "每年"
+    case biennial = "每雙年"
+    case triennial = "每三年"
 
+    /// 一個週期約幾個月,攤算月平均用。
     var months: Double {
         switch self {
+        case .daily: return 12.0 / 365.0
         case .weekly: return 12.0 / 52.0
+        case .biweekly: return 24.0 / 52.0
         case .monthly: return 1
+        case .bimonthly: return 2
         case .quarterly: return 3
         case .halfYearly: return 6
         case .yearly: return 12
+        case .biennial: return 24
+        case .triennial: return 36
         }
     }
 
-    /// 金額後面的單位,例如 NT$90/月。
+    /// 金額後面的單位,例如 NT$90/月、$890.00/年。
     var unitText: String {
         switch self {
+        case .daily: return "天"
         case .weekly: return "週"
+        case .biweekly: return "雙週"
         case .monthly: return "月"
+        case .bimonthly: return "雙月"
         case .quarterly: return "季"
         case .halfYearly: return "半年"
         case .yearly: return "年"
+        case .biennial: return "雙年"
+        case .triennial: return "三年"
+        }
+    }
+
+    /// 以天推算的週期(天/週/雙週)的間隔天數,其餘為 nil。
+    var dayInterval: Int? {
+        switch self {
+        case .daily: return 1
+        case .weekly: return 7
+        case .biweekly: return 14
+        default: return nil
+        }
+    }
+
+    /// 以月推算的週期(月/雙月/季/半年/年/雙年/三年)的間隔月數,其餘為 nil。
+    var monthInterval: Int? {
+        switch self {
+        case .monthly: return 1
+        case .bimonthly: return 2
+        case .quarterly: return 3
+        case .halfYearly: return 6
+        case .yearly: return 12
+        case .biennial: return 24
+        case .triennial: return 36
+        default: return nil
         }
     }
 }
@@ -254,11 +294,91 @@ struct SubscriptionItem: Identifiable, Codable, Equatable {
     // Optional so subscriptions saved before these fields existed still decode.
     var plan: String?
     var currency: String?
+    /// 週期是否來自明確單位(價格的 /年、每雙週、方案的年繳,或編輯頁手選),
+    /// 而不是無單位時的預設每月。重新匯入合併時,明確單位即使沒帶金額
+    /// 也要更新週期,修正舊版把 $890.00/年 誤存成每月的錯誤。
+    var cycleIsExplicit: Bool?
 
     /// 解析不到日期時用的哨兵值,合併時不會蓋掉既有日期,畫面顯示日期未知。
     static let unknownChargeDate = Date(timeIntervalSince1970: 0)
 
     var monthlyAmount: Double { amount / cycle.months }
+
+    /// 該月實際扣款次數:以 nextChargeDate 為錨點,依週期往前後推算
+    /// 落在該月的扣款日。年繳只在扣款月扣一次全額,月繳每月一次,
+    /// 週繳/雙週/天繳數該月實際次數;沒取消就一直往後推,往後每月非零。
+    /// 已取消的 nextChargeDate 是到期日:到期日當天與之後不扣款,
+    /// 只算到期前已扣的那幾次。試用中的第一次扣款在 nextChargeDate,
+    /// 之前不算。日期未知無法推算,次數回 0(金額改用月攤算,見下)。
+    func chargeCount(inMonthContaining target: Date,
+                     calendar: Calendar = .current) -> Int {
+        guard amount > 0, hasKnownChargeDate else { return 0 }
+        let targetComponents = calendar.dateComponents([.year, .month], from: target)
+        guard let monthStart = calendar.date(from: targetComponents),
+              let nextMonthStart = calendar.date(
+                byAdding: .month, value: 1, to: monthStart) else { return 0 }
+        let anchor = calendar.startOfDay(for: nextChargeDate)
+        func isCountable(_ charge: Date) -> Bool {
+            // 試用:錨點是試用到期後的第一次扣款,之前還沒扣過。
+            if isTrial, charge < anchor { return false }
+            // 已取消:錨點是到期日,到期當天起不再扣款。
+            if isCancelled, charge >= anchor { return false }
+            return true
+        }
+        if let dayInterval = cycle.dayInterval {
+            // 扣款日 = anchor + k * dayInterval,找第一個 >= 該月 1 日的 k。
+            let delta = calendar.dateComponents(
+                [.day], from: anchor, to: monthStart).day ?? 0
+            // ceil(delta / dayInterval);負數時 Swift 整數除法往零截斷即 ceil。
+            var k = delta >= 0 ? (delta + dayInterval - 1) / dayInterval
+                               : delta / dayInterval
+            var count = 0
+            while count <= 62,
+                  let charge = calendar.date(
+                    byAdding: .day, value: k * dayInterval, to: anchor),
+                  charge < nextMonthStart {
+                if charge >= monthStart, isCountable(charge) { count += 1 }
+                k += 1
+            }
+            return count
+        }
+        if let monthInterval = cycle.monthInterval {
+            let anchorComponents = calendar.dateComponents(
+                [.year, .month, .day], from: anchor)
+            guard let anchorYear = anchorComponents.year,
+                  let anchorMonth = anchorComponents.month,
+                  let anchorDay = anchorComponents.day,
+                  let targetYear = targetComponents.year,
+                  let targetMonth = targetComponents.month else { return 0 }
+            let monthDiff = (targetYear - anchorYear) * 12
+                + (targetMonth - anchorMonth)
+            guard monthDiff % monthInterval == 0 else { return 0 }
+            // 錨點日超過該月天數(例如 31 日遇到 2 月)夾到月底,仍在該月扣。
+            let daysInMonth = calendar.range(
+                of: .day, in: .month, for: monthStart)?.count ?? 28
+            var chargeComponents = DateComponents()
+            chargeComponents.year = targetYear
+            chargeComponents.month = targetMonth
+            chargeComponents.day = min(anchorDay, daysInMonth)
+            guard let charge = calendar.date(from: chargeComponents) else {
+                return 0
+            }
+            return isCountable(charge) ? 1 : 0
+        }
+        return 0
+    }
+
+    /// 該月實際扣款金額 = 次數 * 每期金額。日期未知無法推算扣款月,
+    /// 退回月攤算金額(已取消且日期未知則不算),避免整筆消失。
+    func chargedAmount(inMonthContaining target: Date,
+                       calendar: Calendar = .current) -> Double {
+        guard amount > 0 else { return 0 }
+        guard hasKnownChargeDate else {
+            return isCancelled ? 0 : monthlyAmount
+        }
+        return Double(chargeCount(inMonthContaining: target,
+                                  calendar: calendar)) * amount
+    }
 
     var hasKnownChargeDate: Bool {
         nextChargeDate.timeIntervalSince1970 > 86_400
@@ -303,10 +423,22 @@ final class SubscriptionStore: ObservableObject {
 
     /// 每月總額依週期攤算:年/12、半年/6、季/3、月/1、週*52/12
     /// (monthlyAmount = amount / cycle.months,週的 months 是 12/52)。
-    /// 已取消與金額未知(amount 0)不算。
+    /// 已取消與金額未知(amount 0)不算。訂閱頁改看當月實際扣款
+    /// (totalCharged),這個攤算值保留給首頁卡片等舊顯示。
     var monthlyTotal: Double {
         items.filter { !$0.isCancelled && $0.amount > 0 }
             .reduce(0) { $0 + $1.monthlyAmount }
+    }
+
+    /// 指定月份實際扣款總額:依各筆週期與下次扣款日推算該月扣款
+    /// (SubscriptionItem.chargedAmount),不是攤算平均。
+    func totalCharged(inMonthContaining target: Date) -> Double {
+        items.reduce(0) { $0 + $1.chargedAmount(inMonthContaining: target) }
+    }
+
+    /// 指定月份有扣款的訂閱筆數。
+    func chargingItemCount(inMonthContaining target: Date) -> Int {
+        items.filter { $0.chargedAmount(inMonthContaining: target) > 0 }.count
     }
 
     func upsert(_ item: SubscriptionItem) {
@@ -630,10 +762,18 @@ enum SubscriptionTextParser {
         }
         if incoming.amount > 0 {
             existing.amount = incoming.amount
+            // 帶金額的匯入筆週期以這次解析為準($890.00/年 是每年,
+            // 不是舊版誤存的每月),重新匯入就修正舊錯誤。
             existing.cycle = incoming.cycle
+            existing.cycleIsExplicit = incoming.cycleIsExplicit
             if let currency = incoming.currency {
                 existing.currency = currency
             }
+        } else if incoming.cycleIsExplicit == true {
+            // 沒帶金額但有明確單位(例如只有「每年」一行):只更新週期,
+            // 金額保留既有的;無單位的預設每月不拿來蓋既有週期。
+            existing.cycle = incoming.cycle
+            existing.cycleIsExplicit = true
         }
         if incoming.hasKnownChargeDate {
             existing.nextChargeDate = incoming.nextChargeDate
@@ -797,11 +937,14 @@ enum SubscriptionTextParser {
                 return nil
             }
             var finalCycle = cycle
-            if hasPrice && !cycleIsExplicit {
-                // 價格行沒寫單位時,看方案文字(年繳/月繳/週繳)
+            var finalCycleIsExplicit = cycleIsExplicit
+            if !cycleIsExplicit {
+                // 價格沒寫單位時,看方案文字(年繳/雙週繳/月繳...);
+                // 方案也沒寫才是無單位,維持預設每月。
                 let planText = planLines.joined(separator: " ")
                 if let inferred = SubscriptionTextParser.cycleFromText(planText) {
                     finalCycle = inferred
+                    finalCycleIsExplicit = true
                 }
             }
             let plan = planLines.joined(separator: " ")
@@ -814,7 +957,8 @@ enum SubscriptionTextParser {
                 trialEndDate: isTrial ? date : nil,
                 isCancelled: isCancelled,
                 plan: plan.isEmpty ? nil : plan,
-                currency: currency)
+                currency: currency,
+                cycleIsExplicit: finalCycleIsExplicit)
         }
     }
 
@@ -945,7 +1089,9 @@ enum SubscriptionTextParser {
         let breaks: [(String, String)] = [
             (#"(續訂日期\s*:|到期日期\s*:|將於(?=\d))"#, "\n$1"),
             (#"(\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日(?:到期)?)"#, "$1\n"),
-            (#"((?:NT\$|US\$|HK\$|\$)\s*[\d,]+(?:\.\d{1,2})?)"#, "\n$1\n"),
+            // 價格連同後面的 /單位 一起切出來($890.00/年、NT$90 / 雙週),
+            // 單位不能被切成另一行,否則週期會誤判成預設每月。
+            (#"((?:NT\$|US\$|HK\$|\$)\s*[\d,]+(?:\.\d{1,2})?(?:\s*/\s*(?:雙週|雙周|雙月|雙年|三年|半年|天|日|週|周|月|季|年))?)"#, "\n$1\n"),
         ]
         for (pattern, template) in breaks {
             text = text.replacingOccurrences(
@@ -1112,30 +1258,60 @@ enum SubscriptionTextParser {
         return markers.contains { line.contains($0) }
     }
 
-    /// 整行只有週期單位(價格被 OCR 切成兩行時)。
+    /// 整行只有週期單位(價格與單位被 OCR/網頁切成兩行時,
+    /// 例如 $890.00 一行、/年 一行;或 $890.00 / 年 帶空白)。
     private static func cycleOnlyLine(_ line: String) -> SubscriptionCycle? {
-        switch line {
-        case "/月", "每月", "月繳": return .monthly
-        case "/年", "每年", "年繳": return .yearly
-        case "/週", "/周", "每週", "每周", "週繳": return .weekly
-        case "/季", "每季", "季繳": return .quarterly
-        case "/半年", "每半年": return .halfYearly
-        default: return nil
+        let compact = line.replacingOccurrences(of: " ", with: "")
+        let english: [String: SubscriptionCycle] = [
+            "daily": .daily, "weekly": .weekly, "biweekly": .biweekly,
+            "monthly": .monthly, "quarterly": .quarterly,
+            "yearly": .yearly, "annually": .yearly,
+        ]
+        if let cycle = english[compact.lowercased()] { return cycle }
+        // 短行且以 / 或 每 開頭、或以 繳 結尾,才當純週期行;
+        // 帶金額/數字的行交給 extractPrice,不在這裡攔截。
+        guard compact.count <= 6,
+              compact.hasPrefix("/") || compact.hasPrefix("每")
+                || compact.hasSuffix("繳"),
+              !compact.contains(where: { $0.isNumber || $0 == "$" }) else {
+            return nil
         }
+        return cycleFromText(compact)
     }
 
+    /// 從文字讀週期單位:天、週、雙週、月、雙月、季、半年、年、雙年、三年。
+    /// 長單位優先比對(雙週先於週、雙月先於月、半年/雙年/三年先於年),
+    /// $890.00/年 讀成每年,不能因為沒比對到就預設每月;
+    /// 真的沒有任何單位才回 nil,由呼叫端預設每月。
     private static func cycleFromText(_ text: String) -> SubscriptionCycle? {
-        let lower = text.lowercased()
-        if text.contains("半年") { return .halfYearly }
-        if text.contains("/季") || text.contains("每季") || text.contains("季繳")
-            || lower.contains("quarter") { return .quarterly }
-        if text.contains("/週") || text.contains("/周") || text.contains("每週")
-            || text.contains("週繳") || lower.contains("week") { return .weekly }
-        if text.contains("/年") || text.contains("每年") || text.contains("年繳")
-            || lower.contains("annual") || lower.contains("year")
-            || lower.contains("/yr") { return .yearly }
-        if text.contains("/月") || text.contains("每月") || text.contains("月繳")
-            || lower.contains("month") || lower.contains("/mo") { return .monthly }
+        // 去空白後比對,$890.00 / 年、every 2 weeks 都讀得到。
+        let compact = text.lowercased().replacingOccurrences(of: " ", with: "")
+        let table: [(SubscriptionCycle, [String])] = [
+            (.triennial, ["/三年", "每三年", "三年繳", "every3years",
+                          "triennial", "/3years"]),
+            (.biennial, ["/雙年", "每雙年", "雙年繳", "/兩年", "每兩年",
+                         "兩年繳", "every2years", "biennial", "/2years"]),
+            (.halfYearly, ["半年", "every6months", "6months", "halfyear",
+                           "semiannual", "semi-annual"]),
+            (.bimonthly, ["/雙月", "每雙月", "雙月繳", "/兩個月", "每兩個月",
+                          "兩個月繳", "every2months", "/2months"]),
+            (.quarterly, ["/季", "每季", "季繳", "quarter"]),
+            (.biweekly, ["/雙週", "/雙周", "每雙週", "每雙周", "雙週繳",
+                         "雙周繳", "/兩週", "/兩周", "每兩週", "每兩周",
+                         "兩週繳", "every2weeks", "biweekly", "/2weeks"]),
+            (.weekly, ["/週", "/周", "每週", "每周", "每一週", "週繳",
+                       "周繳", "week"]),
+            (.daily, ["/天", "/日", "每天", "每日", "每一天", "日繳",
+                      "天繳", "/day", "daily", "perday"]),
+            (.yearly, ["/年", "每年", "每一年", "年繳", "annual", "year",
+                       "/yr"]),
+            (.monthly, ["/月", "每月", "每個月", "月繳", "month", "/mo"]),
+        ]
+        for (cycle, markers) in table {
+            if markers.contains(where: { compact.contains($0) }) {
+                return cycle
+            }
+        }
         return nil
     }
 
@@ -1182,7 +1358,7 @@ enum SubscriptionTextParser {
             // (正規表達式, 第一組是否幣別)
             (#"(NT\$|US\$|HK\$|\$|TWD|NTD|NT|¥|€|£)\s*([\d,]+(?:\.\d{1,2})?)"#, true),
             (#"([\d,]+(?:\.\d{1,2})?)\s*元"#, false),
-            (#"([\d,]+(?:\.\d{1,2})?)\s*/\s*(?:月|年|週|周|季)"#, false),
+            (#"([\d,]+(?:\.\d{1,2})?)\s*/\s*(?:雙週|雙周|雙月|雙年|三年|半年|天|日|週|周|月|季|年)"#, false),
         ]
         for (pattern, hasCurrency) in patterns {
             guard let regex = try? NSRegularExpression(
@@ -1209,8 +1385,12 @@ enum SubscriptionTextParser {
                     .trimmingCharacters(in: CharacterSet(charactersIn: " :・-–—"))
                 // 「每年 $3,390.00」「每月 $90」:週期字在金額前面,
                 // 它是週期不是名稱/方案,剝掉;「個人方案 每月 $179」則留方案。
-                let cycleWords = ["每半年", "每週", "每周", "每月", "每季",
-                                  "每年", "半年繳", "週繳", "月繳", "季繳", "年繳"]
+                let cycleWords = ["每兩個月", "每雙週", "每雙周", "每雙月",
+                                  "每雙年", "每三年", "每半年", "每兩週",
+                                  "每兩年", "每週", "每周", "每月", "每季",
+                                  "每年", "每天", "每日", "雙週繳", "雙月繳",
+                                  "雙年繳", "三年繳", "半年繳", "週繳",
+                                  "月繳", "季繳", "年繳", "日繳", "天繳"]
                 var stripped = true
                 while stripped {
                     stripped = false
@@ -1363,6 +1543,8 @@ struct SubscriptionsView: View {
     @State private var webImportPreview: [SubscriptionItem] = []
     @State private var importIsWeb = false
     @State private var statusMessage = ""
+    /// 總額卡看的月份:0 = 當月,往右切往後月份,不往過去切。
+    @State private var summaryMonthOffset = 0
 
     var body: some View {
         ScrollView {
@@ -1432,17 +1614,73 @@ struct SubscriptionsView: View {
         }
     }
 
+    /// 總額卡目前看的月份(當月 + summaryMonthOffset)。
+    private var summaryMonth: Date {
+        let calendar = Calendar.current
+        let thisMonth = calendar.date(
+            from: calendar.dateComponents([.year, .month], from: Date()))
+            ?? Date()
+        return calendar.date(byAdding: .month, value: summaryMonthOffset,
+                             to: thisMonth) ?? thisMonth
+    }
+
+    private var summaryMonthText: String {
+        let components = Calendar.current.dateComponents(
+            [.year, .month], from: summaryMonth)
+        return "\(components.year ?? 0)年\(components.month ?? 0)月"
+    }
+
     private var summaryCard: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("每月訂閱總額")
-                .font(.subheadline.bold())
-                .foregroundStyle(Theme.pink)
-            Text("NT$ \(Int(store.monthlyTotal.rounded()))")
+            HStack(spacing: 8) {
+                Text(summaryMonthOffset == 0 ? "當月訂閱總額" : "該月訂閱總額")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(Theme.pink)
+                Spacer()
+                Button {
+                    withAnimation {
+                        summaryMonthOffset = max(0, summaryMonthOffset - 1)
+                    }
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(summaryMonthOffset == 0
+                                         ? Theme.muted.opacity(0.4)
+                                         : Theme.pink)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(summaryMonthOffset == 0)
+                Text(summaryMonthText)
+                    .font(.subheadline.bold())
+                    .foregroundStyle(Theme.text)
+                Button {
+                    withAnimation { summaryMonthOffset += 1 }
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.subheadline.bold())
+                        .foregroundStyle(Theme.pink)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            Text("NT$ \(Int(store.totalCharged(inMonthContaining: summaryMonth).rounded()))")
                 .font(.title.bold())
                 .foregroundStyle(Theme.text)
-            Text("共 \(store.items.filter { !$0.isCancelled }.count) 筆訂閱中")
-                .font(.footnote)
-                .foregroundStyle(Theme.muted)
+            HStack(spacing: 8) {
+                Text("該月扣款 \(store.chargingItemCount(inMonthContaining: summaryMonth)) 筆・共 \(store.items.filter { !$0.isCancelled }.count) 筆訂閱中")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.muted)
+                if summaryMonthOffset > 0 {
+                    Button("回到本月") {
+                        withAnimation { summaryMonthOffset = 0 }
+                    }
+                    .font(.footnote.bold())
+                    .foregroundStyle(Theme.pink)
+                }
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
@@ -1940,19 +2178,25 @@ struct SubscriptionEditorView: View {
                             Text(option.rawValue).tag(option)
                         }
                     }
-                    BilingualDateTimePicker(title: "下次扣款日", date: $nextChargeDate,
-                                           showsTime: false)
+                    // 原生 DatePicker:自訂日期框的奶茶/深色底在 Form 列裡
+                    // 會變成一塊黑框,拿掉改用系統列樣式。
+                    DatePicker("下次扣款日", selection: $nextChargeDate,
+                               displayedComponents: .date)
+                        .tint(Theme.pink)
                     TextField("付款方式,例如 Apple、信用卡", text: $paymentMethod)
                 }
+                .listRowBackground(Theme.card)
                 Section("狀態") {
                     Toggle("試用中", isOn: $isTrial)
                     if isTrial {
-                        BilingualDateTimePicker(title: "試用到期日", date: $trialEndDate,
-                                               showsTime: false)
+                        DatePicker("試用到期日", selection: $trialEndDate,
+                                   displayedComponents: .date)
+                            .tint(Theme.pink)
                     }
                     Toggle("已取消 (到期不再扣款)", isOn: $isCancelled)
                     Toggle("扣款可記到天天記帳", isOn: $recordToExpense)
                 }
+                .listRowBackground(Theme.card)
                 if let item {
                     Section {
                         Button("刪除", role: .destructive) {
@@ -1960,10 +2204,12 @@ struct SubscriptionEditorView: View {
                             dismiss()
                         }
                     }
+                    .listRowBackground(Theme.card)
                 }
             }
-            .navigationTitle(item == nil ? "新增訂閱" : "編輯訂閱")
-            .topGlassBar()
+            // 奶茶色底:隱藏 Form 預設灰底,creamPage 疊奶茶底+玻璃頂欄。
+            .scrollContentBackground(.hidden)
+            .creamPage(title: item == nil ? "新增訂閱" : "編輯訂閱")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
@@ -1999,6 +2245,7 @@ struct SubscriptionEditorView: View {
         saved.plan = trimmedPlan.isEmpty ? nil : trimmedPlan
         saved.amount = Double(amountText) ?? 0
         saved.cycle = cycle
+        saved.cycleIsExplicit = true
         saved.nextChargeDate = nextChargeDate
         saved.paymentMethod = paymentMethod
         saved.isTrial = isTrial
@@ -2162,7 +2409,7 @@ enum WidgetSummaryWriter {
         let active = subscriptions.items.filter { !$0.isCancelled }
             .sorted { $0.nextChargeDate < $1.nextChargeDate }
         result["subscriptions"] =
-            ["每月 NT$ \(Int(subscriptions.monthlyTotal.rounded()))"]
+            ["當月 NT$ \(Int(subscriptions.totalCharged(inMonthContaining: Date()).rounded()))"]
             + active.prefix(4).map {
                 $0.hasKnownChargeDate
                     ? "\($0.name) \(NoahDate.text($0.nextChargeDate)) 扣款"
