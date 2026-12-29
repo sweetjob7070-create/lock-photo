@@ -7880,13 +7880,26 @@ enum PeriodHealthSync {
             }
             var day = start
             while day <= end && samples.count < 2000 {
+                // HealthKit 驗證: sample 的 start/end 都不能在未來,
+                // 否則 _validateForCreation 拋 NSException 直接閃退
+                // (2026-12-29 crash log: HKCategorySample 建立時 abort)。
+                // 今天那筆原本 end 寫明天零點 = 未來,是閃退根源。
+                // 未來日期不寫;今天那筆 end 截到現在。
+                let now = Date()
+                guard day <= now else { break }
                 if !existingHealthDays.contains(day) && !writtenDays.contains(day) {
                     writtenDays.insert(day)
+                    let nextDay = calendar.date(byAdding: .day, value: 1, to: day) ?? day
+                    let sampleEnd = min(nextDay, now)
+                    guard sampleEnd > day else {
+                        day = nextDay
+                        continue
+                    }
                     samples.append(HKCategorySample(
                         type: type,
                         value: HKCategoryValueMenstrualFlow.unspecified.rawValue,
                         start: day,
-                        end: calendar.date(byAdding: .day, value: 1, to: day) ?? day,
+                        end: sampleEnd,
                         // 標記是諾雅方舟自己寫的,刪除時只刪自己的
                         metadata: ["noahArkPeriod": true]
                     ))
