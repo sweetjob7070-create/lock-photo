@@ -119,9 +119,9 @@ struct BudgetView: View {
                     .keyboardType(.decimalPad).foregroundStyle(Theme.pink)
                     .padding(10).pinkBorderBox()
                 Button("儲存") { onSave() }
-                    .font(.subheadline.bold()).foregroundStyle(Theme.onPink)
+                    .font(.subheadline.bold()).foregroundStyle(Theme.buttonText)
                     .padding(.horizontal, 16).padding(.vertical, 10)
-                    .background(Capsule().fill(Theme.pink))
+                    .background(Capsule().fill(Theme.buttonFill))
             }
         }.padding(14).pinkBorderBox()
     }

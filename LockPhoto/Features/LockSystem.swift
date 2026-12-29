@@ -1730,12 +1730,11 @@ private struct LockPrimaryButton: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
                 .font(.headline.bold())
-                .foregroundStyle(Theme.cream)
+                .foregroundStyle(Theme.buttonText)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 16)
-                .background(Theme.pink)
+                .background(Theme.buttonFill)
                 .clipShape(Capsule())
-                .shadow(color: Theme.pink.opacity(0.45), radius: 12, x: 0, y: 8)
         }
     }
 }

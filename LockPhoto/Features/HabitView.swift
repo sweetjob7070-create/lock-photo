@@ -696,50 +696,37 @@ struct HabitHeatmapView: View {
     let habits: [Habit]
     @Binding var displayedMonth: Date
 
-    private let weekdayNames = ["一", "二", "三", "四", "五", "六", "日"]
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 6), count: 7)
+    @State private var calendarResetToken = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("這個月的足跡")
+                Text("足跡日曆")
                     .font(.headline)
                     .foregroundStyle(Theme.pink)
                 Spacer()
+                Text("上下滑看前後月份")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.muted)
                 Button {
-                    moveMonth(by: -1)
+                    displayedMonth = Self.startOfMonth(Date())
+                    calendarResetToken += 1
                 } label: {
-                    Image(systemName: "chevron.left")
-                        .foregroundStyle(Theme.pink)
+                    Text("今天")
+                        .font(.caption.bold())
+                        .foregroundStyle(Theme.buttonText)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(Theme.buttonFill)
+                        .clipShape(Capsule())
                 }
-                .accessibilityLabel("上個月")
-                Text(monthTitle)
-                    .font(.subheadline.bold())
-                    .foregroundStyle(Theme.pink)
-                Button {
-                    moveMonth(by: 1)
-                } label: {
-                    Image(systemName: "chevron.right")
-                        .foregroundStyle(Theme.pink.opacity(isCurrentMonth ? 0.3 : 1))
-                }
-                .disabled(isCurrentMonth)
-                .accessibilityLabel("下個月")
+                .buttonStyle(.plain)
             }
 
-            LazyVGrid(columns: columns, spacing: 6) {
-                ForEach(weekdayNames, id: \.self) { name in
-                    Text(name)
-                        .font(.caption.bold())
-                        .foregroundStyle(Theme.pink.opacity(0.75))
-                }
-                ForEach(Array(cells.enumerated()), id: \.offset) { _, day in
-                    if let day {
-                        cell(for: day)
-                    } else {
-                        Color.clear
-                            .aspectRatio(1, contentMode: .fit)
-                    }
-                }
+            NoahInfiniteCalendar(anchorDay: Date(),
+                                 resetToken: calendarResetToken,
+                                 height: 320) { day in
+                cell(for: day)
             }
 
             HStack(spacing: 6) {
@@ -764,37 +751,11 @@ struct HabitHeatmapView: View {
         .pinkBorderBox()
     }
 
-    private var monthTitle: String {
+    private static func startOfMonth(_ date: Date) -> Date {
         let calendar = Calendar.current
-        return NoahDate.monthTitle(year: calendar.component(.year, from: displayedMonth),
-                                   month: calendar.component(.month, from: displayedMonth))
-    }
-
-    private var isCurrentMonth: Bool {
-        let calendar = Calendar.current
-        return calendar.isDate(displayedMonth, equalTo: Date(), toGranularity: .month)
-    }
-
-    private func moveMonth(by offset: Int) {
-        if let moved = Calendar.current.date(byAdding: .month, value: offset, to: displayedMonth) {
-            displayedMonth = moved
-        }
-    }
-
-    /// 月曆格子：開頭補空白讓 1 號對齊星期 (週一為第一欄)
-    private var cells: [Date?] {
-        let calendar = Calendar.current
-        guard let interval = calendar.dateInterval(of: .month, for: displayedMonth),
-              let dayCount = calendar.range(of: .day, in: .month, for: displayedMonth)?.count
-        else { return [] }
-        // weekday: 1 = 週日 ... 7 = 週六；換算成週一開頭的欄位
-        let firstWeekday = calendar.component(.weekday, from: interval.start)
-        let leadingBlanks = (firstWeekday + 5) % 7
-        var result: [Date?] = Array(repeating: nil, count: leadingBlanks)
-        for offset in 0..<dayCount {
-            result.append(calendar.date(byAdding: .day, value: offset, to: interval.start))
-        }
-        return result
+        return calendar.date(
+            from: calendar.dateComponents([.year, .month], from: date))
+            ?? date
     }
 
     /// 那天排定習慣的完成比例 (0...1)；沒有排定習慣時回傳 nil
@@ -822,7 +783,7 @@ struct HabitHeatmapView: View {
             .font(.caption.bold())
             .foregroundStyle(textColor(ratio: ratio, isFuture: isFuture))
             .frame(maxWidth: .infinity)
-            .aspectRatio(1, contentMode: .fit)
+            .frame(height: 34)
             .background(
                 RoundedRectangle(cornerRadius: 8)
                     .fill(Theme.pink.opacity(fillOpacity))

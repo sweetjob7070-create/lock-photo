@@ -655,7 +655,7 @@ struct AccountSyncView: View {
     @State private var code = ""
     @State private var codeSent = false
 
-    private var background: Color { colorScheme == .dark ? .black : Theme.cream }
+    private var background: Color { Theme.cream } // 深色統一帶咖黑,不用純黑
 
     var body: some View {
         ScrollView {
@@ -859,7 +859,7 @@ struct ContactDeveloperView: View {
     @State private var messages: [FeedbackMessage] = []
     @State private var localStatus = ""
 
-    private var background: Color { colorScheme == .dark ? .black : Theme.cream }
+    private var background: Color { Theme.cream } // 深色統一帶咖黑,不用純黑
 
     var body: some View {
         ScrollView {
@@ -947,7 +947,7 @@ struct LineRecordView: View {
     @State private var bound = false
     @State private var localStatus = ""
 
-    private var background: Color { colorScheme == .dark ? .black : Theme.cream }
+    private var background: Color { Theme.cream } // 深色統一帶咖黑,不用純黑
 
     var body: some View {
         ScrollView {

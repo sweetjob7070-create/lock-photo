@@ -60,6 +60,7 @@ struct FeedbackView: View {
                     .font(.footnote).foregroundStyle(Theme.muted)
             }
         }
+        .scrollContentBackground(.hidden)
         .creamPage(title: "意見箱")
     }
 }
@@ -84,6 +85,7 @@ struct PlansView: View {
                     .font(.footnote).foregroundStyle(Theme.muted)
             }
         }
+        .scrollContentBackground(.hidden)
         .creamPage(title: "訂閱與支持")
     }
     private func planRow(_ name: String, _ price: String, _ detail: String) -> some View {

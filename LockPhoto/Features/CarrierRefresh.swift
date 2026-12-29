@@ -285,7 +285,7 @@ struct CarrierRefreshSettingsView: View {
     @State private var actionStatusText = ""
 
     // 深色時底色用黑色(貓咪奶茶深色方向),淺色用米白;字一律粉色。
-    private var background: Color { colorScheme == .dark ? .black : Theme.cream }
+    private var background: Color { Theme.cream } // 深色統一帶咖黑,不用純黑
 
     var body: some View {
         ScrollView {

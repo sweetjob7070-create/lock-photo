@@ -380,6 +380,35 @@ struct SubscriptionItem: Identifiable, Codable, Equatable {
                                   calendar: calendar)) * amount
     }
 
+    /// 該月攤算金額 (使用者定案的算法):年繳除 12、雙年除 24、
+    /// 季除 3、週乘 52/12 等,每月都算一份,不是扣款月才全額。
+    /// 已取消的到期日之前照算 (還在用),到期日所在月份之後不算;
+    /// 試用中第一次扣款月份之前不算。日期未知的已取消無法判斷
+    /// 到期,不算;其餘日期未知照攤算。
+    func proratedAmount(inMonthContaining target: Date,
+                        calendar: Calendar = .current) -> Double {
+        guard amount > 0 else { return 0 }
+        let targetComponents = calendar.dateComponents([.year, .month],
+                                                       from: target)
+        guard let monthStart = calendar.date(from: targetComponents),
+              let nextMonthStart = calendar.date(
+                byAdding: .month, value: 1, to: monthStart)
+        else { return monthlyAmount }
+        if isCancelled {
+            guard hasKnownChargeDate else { return 0 }
+            // 到期日是 nextChargeDate:該月 1 日已達到期日就不算,
+            // 到期日還在該月內 (或之後) 照算這一個月。
+            if monthStart >= calendar.startOfDay(for: nextChargeDate) {
+                return 0
+            }
+        }
+        if isTrial, hasKnownChargeDate,
+           nextMonthStart <= calendar.startOfDay(for: nextChargeDate) {
+            return 0
+        }
+        return monthlyAmount
+    }
+
     var hasKnownChargeDate: Bool {
         nextChargeDate.timeIntervalSince1970 > 86_400
     }
@@ -421,24 +450,22 @@ final class SubscriptionStore: ObservableObject {
         }
     }
 
-    /// 每月總額依週期攤算:年/12、半年/6、季/3、月/1、週*52/12
-    /// (monthlyAmount = amount / cycle.months,週的 months 是 12/52)。
-    /// 已取消與金額未知(amount 0)不算。訂閱頁改看當月實際扣款
-    /// (totalCharged),這個攤算值保留給首頁卡片等舊顯示。
+    /// 當月總額依週期攤算 (見 totalProrated)。
     var monthlyTotal: Double {
-        items.filter { !$0.isCancelled && $0.amount > 0 }
-            .reduce(0) { $0 + $1.monthlyAmount }
+        totalProrated(inMonthContaining: Date())
     }
 
-    /// 指定月份實際扣款總額:依各筆週期與下次扣款日推算該月扣款
-    /// (SubscriptionItem.chargedAmount),不是攤算平均。
-    func totalCharged(inMonthContaining target: Date) -> Double {
-        items.reduce(0) { $0 + $1.chargedAmount(inMonthContaining: target) }
+    /// 指定月份攤算總額:每筆依週期攤到每月 (年/12、雙年/24、
+    /// 三年/36、半年/6、季/3、雙月/2、月/1、雙週/週/天依
+    /// cycle.months 換算),往後每個月的總額都這樣算,訂閱沒清
+    /// 就不是零;已取消到期後不算 (SubscriptionItem.proratedAmount)。
+    func totalProrated(inMonthContaining target: Date) -> Double {
+        items.reduce(0) { $0 + $1.proratedAmount(inMonthContaining: target) }
     }
 
-    /// 指定月份有扣款的訂閱筆數。
-    func chargingItemCount(inMonthContaining target: Date) -> Int {
-        items.filter { $0.chargedAmount(inMonthContaining: target) > 0 }.count
+    /// 指定月份計入攤算的訂閱筆數。
+    func proratedItemCount(inMonthContaining target: Date) -> Int {
+        items.filter { $0.proratedAmount(inMonthContaining: target) > 0 }.count
     }
 
     func upsert(_ item: SubscriptionItem) {
@@ -1666,11 +1693,11 @@ struct SubscriptionsView: View {
                 }
                 .buttonStyle(.plain)
             }
-            Text("NT$ \(Int(store.totalCharged(inMonthContaining: summaryMonth).rounded()))")
+            Text("NT$ \(Int(store.totalProrated(inMonthContaining: summaryMonth).rounded()))")
                 .font(.title.bold())
                 .foregroundStyle(Theme.text)
             HStack(spacing: 8) {
-                Text("該月扣款 \(store.chargingItemCount(inMonthContaining: summaryMonth)) 筆・共 \(store.items.filter { !$0.isCancelled }.count) 筆訂閱中")
+                Text("該月計入 \(store.proratedItemCount(inMonthContaining: summaryMonth)) 筆・共 \(store.items.filter { !$0.isCancelled }.count) 筆訂閱中")
                     .font(.footnote)
                     .foregroundStyle(Theme.muted)
                 if summaryMonthOffset > 0 {
@@ -2409,7 +2436,7 @@ enum WidgetSummaryWriter {
         let active = subscriptions.items.filter { !$0.isCancelled }
             .sorted { $0.nextChargeDate < $1.nextChargeDate }
         result["subscriptions"] =
-            ["當月 NT$ \(Int(subscriptions.totalCharged(inMonthContaining: Date()).rounded()))"]
+            ["當月 NT$ \(Int(subscriptions.totalProrated(inMonthContaining: Date()).rounded()))"]
             + active.prefix(4).map {
                 $0.hasKnownChargeDate
                     ? "\($0.name) \(NoahDate.text($0.nextChargeDate)) 扣款"

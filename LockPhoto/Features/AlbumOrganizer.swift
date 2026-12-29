@@ -773,10 +773,10 @@ struct AlbumOrganizerView: View {
             } label: {
                 Text("允許存取照片")
                     .font(.headline)
-                    .foregroundStyle(Theme.cream)
+                    .foregroundStyle(Theme.buttonText)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
-                    .background(Theme.pink, in: RoundedRectangle(cornerRadius: 14))
+                    .background(Theme.buttonFill, in: RoundedRectangle(cornerRadius: 14))
             }
             Text("你也可以只授權部分照片,本 App 就只整理你選的那部分。")
                 .font(.footnote)
@@ -809,10 +809,10 @@ struct AlbumOrganizerView: View {
             } label: {
                 Text("開啟系統設定")
                     .font(.headline)
-                    .foregroundStyle(Theme.cream)
+                    .foregroundStyle(Theme.buttonText)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
-                    .background(Theme.pink, in: RoundedRectangle(cornerRadius: 14))
+                    .background(Theme.buttonFill, in: RoundedRectangle(cornerRadius: 14))
             }
         }
         .padding(24)

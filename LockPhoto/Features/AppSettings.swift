@@ -238,7 +238,7 @@ struct UpdatePromptView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
 
-    private var background: Color { colorScheme == .dark ? .black : Theme.cream }
+    private var background: Color { Theme.cream } // 深色統一帶咖黑,不用純黑
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -338,7 +338,7 @@ struct SettingsView: View {
     @ObservedObject private var appearanceStore = AppearanceStore.shared
     @Environment(\.colorScheme) private var colorScheme
 
-    private var background: Color { colorScheme == .dark ? .black : Theme.cream }
+    private var background: Color { Theme.cream } // 深色統一帶咖黑,不用純黑
 
     var body: some View {
         ScrollView {

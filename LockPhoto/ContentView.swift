@@ -37,13 +37,17 @@ enum Theme {
     static let text = dynamic(light: 0x5B4032, dark: 0xFBF6EE)
     static let muted = dynamic(light: 0x9A7F6D, dark: 0xB7A48E)
     static let onPink = dynamic(light: 0xFFFFFF, dark: 0x211711)
-    // 首頁卡深色對比只改滿版底色(咖色框)卡:淺色與 cream 相同不變,
-    // 深色提亮為 #3A2C22,與 App 背景 #171210 明顯區隔。
-    // 白底卡還原原色 (card 填色 / soft 邊框),上一批誤改的
-    // 提亮填色與邊框不要再用。
-    static let homeCardFrameFill = dynamic(light: 0xFBF6EE, dark: 0x3A2C22)
-    static let homeCardWhiteFill = dynamic(light: 0xFFFFFF, dark: 0x261D18)
-    static let homeCardWhiteBorder = dynamic(light: 0xF3E7D8, dark: 0x33271F)
+    // 首頁卡兩種樣式分清楚 (2026-12-29 使用者定案,截圖深色只改深色):
+    // 白框卡 (咖色框樣式,深色邊框是米白):填色還原成跟設定頁
+    // 白框卡一樣的黑底 (同 App 深色底 #171210),不要改咖色。
+    // 無白框滿版卡 (白底樣式):深色填色調淺為 #453325,
+    // 之前 #261D18 太深,跟背景黏在一起看著累。
+    static let homeCardFrameFill = dynamic(light: 0xFBF6EE, dark: 0x171210)
+    static let homeCardWhiteFill = dynamic(light: 0xFFFFFF, dark: 0x453325)
+    static let homeCardWhiteBorder = dynamic(light: 0xF3E7D8, dark: 0x5C4633)
+    // 大按鈕固定咖色白字 (像薪水計算鈕):深色不再變大白鈕。
+    static let buttonFill = hex(0x7A563E)
+    static let buttonText = Color.white
     // 載具卡圖片去背底:不動,維持原值 (淺色 cream / 深色原填色)
     static let homeCardWhiteImageBackdrop = dynamic(light: 0xFBF6EE, dark: 0x453325)
 
@@ -97,12 +101,11 @@ struct PinkButtonLabel: View {
             .lineLimit(1)
             .minimumScaleFactor(0.7)
             .font(.headline.bold())
-            .foregroundStyle(Theme.onPink)
+            .foregroundStyle(Theme.buttonText)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 16)
-            .background(Theme.pink)
+            .background(Theme.buttonFill)
             .clipShape(Capsule())
-            .shadow(color: Theme.pink.opacity(0.45), radius: 12, x: 0, y: 8)
     }
 }
 
@@ -209,6 +212,93 @@ enum NoahFloatingCalendar {
         let moved = calendar.date(byAdding: .month, value: months,
                                   to: calendar.startOfDay(for: day)) ?? day
         return (moved, weekOffset(toShow: moved))
+    }
+}
+
+
+/// 無限上下滑日曆 (像 Apple 行事曆):月份一格一格往下排,
+/// 往上滑看之後的月份、往下滑看之前的月份,不用按箭頭切月。
+/// 以 anchorDay 的月份為中心,前後各 100 年 (1200 個月) 用
+/// LazyVStack 只畫看得到的部分,實用上滑不到底。
+/// resetToken 改變時捲回 anchorDay 的月份 (「今天」按鈕用)。
+struct NoahInfiniteCalendar<DayContent: View>: View {
+    let anchorDay: Date
+    var resetToken: Int = 0
+    var height: CGFloat = 360
+    var weekdayLabels: [String] = ["一", "二", "三", "四", "五", "六", "日"]
+    @ViewBuilder let dayContent: (Date) -> DayContent
+
+    @State private var scrolledMonth: Int? = 0
+
+    private var anchorMonth: Date {
+        let calendar = Calendar.current
+        return calendar.date(
+            from: calendar.dateComponents([.year, .month], from: anchorDay))
+            ?? anchorDay
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            HStack(spacing: 0) {
+                ForEach(weekdayLabels, id: \.self) { label in
+                    Text(label)
+                        .font(.caption2.bold())
+                        .foregroundStyle(Theme.pink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            ScrollView(.vertical, showsIndicators: false) {
+                LazyVStack(spacing: 18) {
+                    ForEach(-1200...1200, id: \.self) { offset in
+                        monthView(offset: offset)
+                            .id(offset)
+                    }
+                }
+                .scrollTargetLayout()
+                .padding(.vertical, 4)
+            }
+            .scrollPosition(id: $scrolledMonth, anchor: .top)
+            .frame(height: height)
+            .onChange(of: resetToken) { _, _ in
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    scrolledMonth = 0
+                }
+            }
+        }
+    }
+
+    private func monthView(offset: Int) -> some View {
+        let calendar = Calendar.current
+        let month = calendar.date(byAdding: .month, value: offset,
+                                  to: anchorMonth) ?? anchorMonth
+        let year = calendar.component(.year, from: month)
+        let monthNumber = calendar.component(.month, from: month)
+        let dayCount = calendar.range(of: .day, in: .month,
+                                      for: month)?.count ?? 30
+        let firstWeekday = calendar.component(.weekday, from: month)
+        let leadingBlanks = (firstWeekday + 5) % 7 // 週一為第一天
+
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(NoahDate.monthTitle(year: year, month: monthNumber))
+                .font(.subheadline.bold())
+                .foregroundStyle(Theme.pink)
+            LazyVGrid(
+                columns: Array(repeating: GridItem(.flexible()), count: 7),
+                spacing: 3
+            ) {
+                ForEach(0..<leadingBlanks, id: \.self) { _ in
+                    Color.clear.frame(height: 34)
+                }
+                ForEach(1...dayCount, id: \.self) { dayNumber in
+                    let day = calendar.date(
+                        from: DateComponents(year: year, month: monthNumber,
+                                             day: dayNumber)) ?? month
+                    dayContent(day)
+                }
+            }
+        }
     }
 }
 
@@ -394,10 +484,10 @@ struct DimHelpHintModifier: ViewModifier {
                                 .fixedSize(horizontal: false, vertical: true)
                             Button("知道了") { dismiss() }
                                 .font(.subheadline.bold())
-                                .foregroundStyle(Theme.onPink)
+                                .foregroundStyle(Theme.buttonText)
                                 .padding(.horizontal, 28)
                                 .padding(.vertical, 10)
-                                .background(Capsule().fill(Theme.pink))
+                                .background(Capsule().fill(Theme.buttonFill))
                                 .buttonStyle(.plain)
                         }
                         .padding(22)
@@ -686,9 +776,9 @@ struct ContentView: View {
                                 Spacer(minLength: 0)
                                 Button("完成") { withAnimation { editingHome = false } }
                                     .lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                                    .font(.subheadline.bold()).foregroundStyle(Theme.onPink)
+                                    .font(.subheadline.bold()).foregroundStyle(Theme.buttonText)
                                     .padding(.horizontal, 18).padding(.vertical, 12)
-                                    .background(Capsule().fill(Theme.pink))
+                                    .background(Capsule().fill(Theme.buttonFill))
                                     .buttonStyle(.plain)
                             } else {
                                 Button { withAnimation { editingHome = true } } label: {
@@ -988,10 +1078,10 @@ struct HomeFeatureCardView: View {
                     Task { try? await CarrierNotificationScheduler.refreshCardNow() }
                 } label: {
                     Label("上島計時提醒", systemImage: "bell.badge")
-                        .font(.footnote.bold()).foregroundStyle(Theme.onPink)
+                        .font(.footnote.bold()).foregroundStyle(Theme.buttonText)
                         .lineLimit(1).minimumScaleFactor(0.8)
                         .padding(.horizontal, 12).padding(.vertical, 8)
-                        .background(Capsule().fill(Theme.pink))
+                        .background(Capsule().fill(Theme.buttonFill))
                 }
                 .buttonStyle(.plain)
                 .frame(maxWidth: .infinity, alignment: .center)
@@ -1223,7 +1313,7 @@ struct HomeFeatureCardView: View {
             let store = SubscriptionStore.shared
             let active = store.items.filter { !$0.isCancelled }
             if active.isEmpty { return ["還沒有訂閱"] }
-            return ["當月 NT$ \(Int(store.totalCharged(inMonthContaining: Date()).rounded()))"]
+            return ["當月 NT$ \(Int(store.totalProrated(inMonthContaining: Date()).rounded()))"]
         case .settings:
             return ["首頁、鎖定、備份"]
         }
@@ -2471,10 +2561,10 @@ struct CalculatorView: View {
                 } label: {
                     Text("=")
                         .font(.subheadline.bold())
-                        .foregroundStyle(Theme.cream)
+                        .foregroundStyle(Theme.buttonText)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 14)
-                        .background(Theme.pink)
+                        .background(Theme.buttonFill)
                         .clipShape(Capsule())
                 }
             }
@@ -3217,55 +3307,26 @@ struct VaultView: View {
     }
 }
 
-// MARK: - 行事曆日曆視圖（週一為第一天，5 週浮動日曆）
+// MARK: - 行事曆日曆視圖（週一為第一天，無限上下滑）
 
 struct EventsCalendarView: View {
     @ObservedObject var eventKit: EventKitService
     let onEditEvent: (String) -> Void
 
     @State private var selectedDay: Date
-    @State private var weekOffset = 0
-    @State private var showingMonthPicker = false
+    @State private var calendarResetToken = 0
 
     init(eventKit: EventKitService, onEditEvent: @escaping (String) -> Void) {
         self.eventKit = eventKit
         self.onEditEvent = onEditEvent
-        let calendar = Calendar.current
-        let today = calendar.startOfDay(for: Date())
-        _selectedDay = State(initialValue: today)
-    }
-
-    private var gridDays: [Date] {
-        NoahFloatingCalendar.gridDays(weekOffset: weekOffset)
-    }
-
-    // 上下箭頭移一週:selectedDay 跟著移,標題年月才會跟著格子走
-    // (之前只移 weekOffset,標題停在原月,看起來像箭頭失效)。
-    private func moveWeeks(_ delta: Int) {
-        withAnimation(.easeInOut(duration: 0.2)) {
-            weekOffset += delta
-            selectedDay = Calendar.current.date(
-                byAdding: .day, value: delta * 7, to: selectedDay)
-                ?? selectedDay
-        }
-    }
-
-    // 垂直滑動切換月份:往上滑下個月、往下滑上個月。
-    private func moveMonths(_ delta: Int) {
-        let moved = NoahFloatingCalendar.shifted(selectedDay,
-                                                 byMonths: delta)
-        withAnimation(.easeInOut(duration: 0.2)) {
-            selectedDay = moved.day
-            weekOffset = moved.weekOffset
-        }
+        _selectedDay = State(
+            initialValue: Calendar.current.startOfDay(for: Date()))
     }
 
     private func goToday() {
         NoahHaptics.tap()
-        withAnimation(.easeInOut(duration: 0.2)) {
-            selectedDay = Calendar.current.startOfDay(for: Date())
-            weekOffset = 0
-        }
+        selectedDay = Calendar.current.startOfDay(for: Date())
+        calendarResetToken += 1
     }
 
     private var selectedDayEvents: [EKEvent] {
@@ -3314,7 +3375,6 @@ struct EventsCalendarView: View {
                             for event in targets {
                                 if let parsed = MilestoneCalendarSync.parse(event),
                                    let local = MilestoneStore.shared.items.first(where: { $0.id == parsed.id }) {
-                                    // 紀念日 / 倒數日整組刪，三邊一起消失
                                     MilestoneStore.shared.delete(local)
                                 } else {
                                     await eventKit.deleteEvent(event)
@@ -3340,138 +3400,59 @@ struct EventsCalendarView: View {
     private var calendarCard: some View {
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: Date())
-        let year = calendar.component(.year, from: selectedDay)
-        let month = calendar.component(.month, from: selectedDay)
 
         return VStack(spacing: 6) {
             HStack {
-                Button { moveWeeks(-1) } label: {
-                    Image(systemName: "chevron.up")
-                        .foregroundStyle(Theme.pink)
-                        .frame(width: 44, height: 32)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                Spacer()
-                // 點標題年月選月份(滾輪)
-                Button { showingMonthPicker = true } label: {
-                    HStack(spacing: 4) {
-                        Text(NoahDate.monthTitle(year: year, month: month))
-                            .font(.subheadline.bold())
-                            .foregroundStyle(Theme.pink)
-                        Image(systemName: "chevron.down")
-                            .font(.caption2.bold())
-                            .foregroundStyle(Theme.pink)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                Spacer()
-                Button { moveWeeks(1) } label: {
-                    Image(systemName: "chevron.down")
-                        .foregroundStyle(Theme.pink)
-                        .frame(width: 44, height: 32)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-
-            HStack {
+                Text("上下滑看前後月份")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.muted)
                 Spacer()
                 Button { goToday() } label: {
                     Text("今天")
                         .font(.caption.bold())
-                        .foregroundStyle(Theme.cream)
+                        .foregroundStyle(Theme.buttonText)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 5)
-                        .background(Theme.pink)
+                        .background(Theme.buttonFill)
                         .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
             }
 
-
-            HStack(spacing: 0) {
-                ForEach(["一", "二", "三", "四", "五", "六", "日"], id: \.self) { weekday in
-                    Text(weekday)
-                        .font(.caption2.bold())
-                        .foregroundStyle(Theme.pink)
-                        .frame(maxWidth: .infinity)
+            NoahInfiniteCalendar(anchorDay: today,
+                                 resetToken: calendarResetToken,
+                                 height: 340) { day in
+                let isToday = calendar.isDate(day, inSameDayAs: today)
+                let isSelected = calendar.isDate(day, inSameDayAs: selectedDay)
+                let hasEvent = eventKit.events.contains {
+                    calendar.isDate($0.startDate, inSameDayAs: day)
                 }
-            }
-
-            LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible()), count: 7),
-                spacing: 3
-            ) {
-                ForEach(gridDays, id: \.self) { day in
-                    let inMonth = calendar.component(.month, from: day) == month
-                        && calendar.component(.year, from: day) == year
-                    let isToday = calendar.isDate(day, inSameDayAs: today)
-                    let isSelected = calendar.isDate(day, inSameDayAs: selectedDay)
-                    let hasEvent = eventKit.events.contains {
-                        calendar.isDate($0.startDate, inSameDayAs: day)
+                Button {
+                    selectedDay = day
+                } label: {
+                    VStack(spacing: 2) {
+                        Text("\(calendar.component(.day, from: day))")
+                            .font(.subheadline)
+                            .foregroundStyle(isToday ? Theme.cream : Theme.pink)
+                        Circle()
+                            .fill(hasEvent ? (isToday ? Theme.cream : Theme.pink) : Color.clear)
+                            .frame(width: 5, height: 5)
                     }
-
-                    Button {
-                        selectedDay = day
-                    } label: {
-                        VStack(spacing: 2) {
-                            Text("\(calendar.component(.day, from: day))")
-                                .font(.subheadline)
-                                .foregroundStyle(isToday ? Theme.cream : Theme.pink)
-                            Circle()
-                                .fill(hasEvent ? (isToday ? Theme.cream : Theme.pink) : Color.clear)
-                                .frame(width: 5, height: 5)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 34)
+                    .background(isToday ? Theme.pink : Theme.cream)
+                    .clipShape(Circle())
+                    .overlay {
+                        if isSelected && !isToday {
+                            Circle().stroke(Theme.pink, lineWidth: 2)
                         }
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 34)
-                        .background(isToday ? Theme.pink : Theme.cream)
-                        .clipShape(Circle())
-                        .overlay {
-                            if isSelected && !isToday {
-                                Circle().stroke(Theme.pink, lineWidth: 2)
-                            }
-                        }
-                        .opacity(inMonth ? 1 : 0.35)
                     }
-                    .buttonStyle(.plain)
                 }
+                .buttonStyle(.plain)
             }
         }
         .padding(12)
         .background(Theme.cream)
-        .contentShape(RoundedRectangle(cornerRadius: 20))
-        // 同時辨識:日期按鈕的點按不受影響,拖曳才切月。
-        // 垂直為主:往上滑下個月、往下滑上個月;
-        // 水平也支援:往左滑下個月、往右滑上個月。
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 30)
-                .onEnded { value in
-                    let width = value.translation.width
-                    let height = value.translation.height
-                    if abs(height) >= abs(width) {
-                        if height < -40 {
-                            moveMonths(1)
-                        } else if height > 40 {
-                            moveMonths(-1)
-                        }
-                    } else if width < -40 {
-                        moveMonths(1)
-                    } else if width > 40 {
-                        moveMonths(-1)
-                    }
-                }
-        )
-        .sheet(isPresented: $showingMonthPicker) {
-            MonthYearPickerSheet(year: year, month: month) { y, m in
-                let jumped = NoahFloatingCalendar.jump(year: y, month: m)
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    selectedDay = jumped.day
-                    weekOffset = jumped.weekOffset
-                }
-            }
-        }
         .clipShape(RoundedRectangle(cornerRadius: 20))
         .overlay {
             RoundedRectangle(cornerRadius: 20)
@@ -3548,6 +3529,7 @@ struct BilingualDateTimeSheet: View {
     @State private var minute: Int
     @State private var second: Int
     @State private var showingMonthYearWheels = false
+    @State private var calendarResetToken = 0
 
     init(date: Binding<Date>, showsTime: Bool) {
         _date = date
@@ -3609,12 +3591,7 @@ struct BilingualDateTimeSheet: View {
         let calendar = Calendar.current
         let year = calendar.component(.year, from: displayedMonth)
         let month = calendar.component(.month, from: displayedMonth)
-        let dayCount = calendar.range(of: .day, in: .month, for: displayedMonth)?.count ?? 30
-        let firstWeekday = calendar.component(.weekday, from: displayedMonth) // 1=週日
-        let leadingBlanks = (firstWeekday + 5) % 7 // 週一為第一天
         let today = calendar.startOfDay(for: Date())
-        let weekdayNames = [("Mon", "day"), ("Tue", "sday"), ("Wed", "nesday"),
-                            ("Thu", "rsday"), ("Fri", "day"), ("Sat", "urday"), ("Sun", "day")]
 
         return VStack(spacing: 8) {
             HStack {
@@ -3632,12 +3609,14 @@ struct BilingualDateTimeSheet: View {
                 Spacer()
                 Button {
                     displayedMonth = calendar.date(byAdding: .month, value: -1, to: displayedMonth) ?? displayedMonth
+                    calendarResetToken += 1
                 } label: {
                     Image(systemName: "chevron.left").foregroundStyle(Theme.pink)
                 }
                 .padding(.horizontal, 10)
                 Button {
                     displayedMonth = calendar.date(byAdding: .month, value: 1, to: displayedMonth) ?? displayedMonth
+                    calendarResetToken += 1
                 } label: {
                     Image(systemName: "chevron.right").foregroundStyle(Theme.pink)
                 }
@@ -3652,6 +3631,7 @@ struct BilingualDateTimeSheet: View {
                             displayedMonth = calendar.date(
                                 from: DateComponents(year: year, month: newMonth, day: 1))
                                 ?? displayedMonth
+                            calendarResetToken += 1
                         }), values: Array(1...12)) {
                         NoahDate.monthFull[$0 - 1]
                     }
@@ -3661,6 +3641,7 @@ struct BilingualDateTimeSheet: View {
                             displayedMonth = calendar.date(
                                 from: DateComponents(year: newYear, month: month, day: 1))
                                 ?? displayedMonth
+                            calendarResetToken += 1
                         }), values: Array(1900...2100)) {
                         String($0)
                     }
@@ -3668,37 +3649,21 @@ struct BilingualDateTimeSheet: View {
                 .frame(height: 260)
             }
 
-            // 選年月時日曆先收起來蓋住,選完 (收起滾輪) 再展開
+            // 選年月時日曆先收起來蓋住,選完 (收起滾輪) 再展開;
+            // 日曆本身無限上下滑看前後月份。
             if !showingMonthYearWheels {
-            HStack(spacing: 0) {
-                ForEach(Array(weekdayNames.enumerated()), id: \.offset) { _, name in
-                    VStack(spacing: 0) {
-                        Text(name.0)
-                        Text(name.1)
-                    }
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(Theme.pink)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                    .frame(maxWidth: .infinity)
-                }
-            }
-
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 7), spacing: 6) {
-                ForEach(0..<leadingBlanks, id: \.self) { _ in
-                    Color.clear.frame(height: 40)
-                }
-                ForEach(1...dayCount, id: \.self) { dayNumber in
-                    let day = calendar.date(
-                        from: DateComponents(year: year, month: month, day: dayNumber)
-                    ) ?? displayedMonth
+                NoahInfiniteCalendar(
+                    anchorDay: displayedMonth,
+                    resetToken: calendarResetToken,
+                    height: 320,
+                    weekdayLabels: ["Mon", "Tue", "Wed", "Thu",
+                                    "Fri", "Sat", "Sun"]) { day in
                     let isPicked = calendar.isDate(day, inSameDayAs: pickedDay)
                     let isToday = calendar.isDate(day, inSameDayAs: today)
-
                     Button {
                         pickedDay = calendar.startOfDay(for: day)
                     } label: {
-                        Text("\(dayNumber)")
+                        Text("\(calendar.component(.day, from: day))")
                             .font(.subheadline)
                             .foregroundStyle(isPicked ? Theme.cream : Theme.pink)
                             .frame(maxWidth: .infinity)
@@ -3711,8 +3676,8 @@ struct BilingualDateTimeSheet: View {
                                 }
                             }
                     }
+                    .buttonStyle(.plain)
                 }
-            }
             }
         }
     }
@@ -5417,10 +5382,10 @@ struct MilestoneSectionView: View {
                 } label: {
                     Text("今天記錄")
                         .font(.caption.bold())
-                        .foregroundStyle(Theme.cream)
+                        .foregroundStyle(Theme.buttonText)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 6)
-                        .background(Theme.pink)
+                        .background(Theme.buttonFill)
                         .clipShape(Capsule())
                 }
             }
@@ -6176,8 +6141,111 @@ struct ExpenseView: View {
     @StateObject private var store = ExpenseStore()
     @State private var showingEditor = false
     @State private var editingItem: ExpenseItem?
+    @State private var selectedDay: Date?
+    @State private var calendarResetToken = 0
 
     private var sorted: [ExpenseItem] { store.items.sorted { $0.date > $1.date } }
+
+    /// 點浮動日曆某天只看那天,再點一次或按「全部」看全部。
+    private var visibleItems: [ExpenseItem] {
+        guard let selectedDay else { return sorted }
+        return sorted.filter {
+            Calendar.current.isDate($0.date, inSameDayAs: selectedDay)
+        }
+    }
+
+    private var expenseCalendar: some View {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        return VStack(spacing: 6) {
+            HStack {
+                Text("浮動日曆・上下滑看前後月份")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.muted)
+                Spacer()
+                if selectedDay != nil {
+                    Button("全部") { selectedDay = nil }
+                        .font(.caption.bold())
+                        .foregroundStyle(Theme.pink)
+                        .buttonStyle(.plain)
+                }
+                Button {
+                    NoahHaptics.tap()
+                    selectedDay = today
+                    calendarResetToken += 1
+                } label: {
+                    Text("今天")
+                        .font(.caption.bold())
+                        .foregroundStyle(Theme.buttonText)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(Theme.buttonFill)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            NoahInfiniteCalendar(anchorDay: today,
+                                 resetToken: calendarResetToken,
+                                 height: 300) { day in
+                let isToday = calendar.isDate(day, inSameDayAs: today)
+                let isSelected = selectedDay.map {
+                    calendar.isDate(day, inSameDayAs: $0)
+                } ?? false
+                let dayItems = store.items.filter {
+                    calendar.isDate($0.date, inSameDayAs: day)
+                }
+                Button {
+                    selectedDay = isSelected ? nil : day
+                } label: {
+                    VStack(spacing: 2) {
+                        Text("\(calendar.component(.day, from: day))")
+                            .font(.subheadline)
+                            .foregroundStyle(isToday ? Theme.cream : Theme.pink)
+                        HStack(spacing: 2) {
+                            if dayItems.contains(where: { !$0.isIncome }) {
+                                Circle().fill(isToday ? Theme.cream : Theme.nosePink)
+                                    .frame(width: 5, height: 5)
+                            }
+                            if dayItems.contains(where: \.isIncome) {
+                                Circle().fill(isToday ? Theme.cream : Theme.blueEye)
+                                    .frame(width: 5, height: 5)
+                            }
+                            if dayItems.isEmpty {
+                                Circle().fill(Color.clear)
+                                    .frame(width: 5, height: 5)
+                            }
+                        }
+                        .frame(height: 5)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 34)
+                    .background(isToday ? Theme.pink : Theme.cream)
+                    .clipShape(Circle())
+                    .overlay {
+                        if isSelected && !isToday {
+                            Circle().stroke(Theme.pink, lineWidth: 2)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+            if let selectedDay {
+                Text("\(NoahDate.text(selectedDay)) 共 \(visibleItems.count) 筆")
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(12)
+        .background(Theme.cream)
+        .clipShape(RoundedRectangle(cornerRadius: 20))
+        .overlay {
+            RoundedRectangle(cornerRadius: 20)
+                .stroke(Theme.pink, lineWidth: 1.5)
+        }
+        .padding(.horizontal)
+        .padding(.top, 8)
+    }
 
     private var monthItems: [ExpenseItem] {
         let calendar = Calendar.current
@@ -6235,11 +6303,14 @@ struct ExpenseView: View {
     }
 
     var body: some View {
-        // 表頭固定在頂部實色奶茶底裡,記帳列表在表頭下方捲動。
-        Group {
-            if sorted.isEmpty {
+        // 表頭固定在頂部,浮動日曆在表頭下方,記帳列表再下面捲動。
+        VStack(spacing: 0) {
+            expenseCalendar
+            if visibleItems.isEmpty {
                 VStack {
-                    Text("還沒有紀錄，點右上角 + 新增一筆")
+                    Text(selectedDay == nil
+                         ? "還沒有紀錄，點右上角 + 新增一筆"
+                         : "這天沒有紀錄")
                         .foregroundStyle(Theme.pink)
                         .padding()
                     Spacer()
@@ -6248,7 +6319,7 @@ struct ExpenseView: View {
                        alignment: .topLeading)
             } else {
                 List {
-                    ForEach(sorted) { item in
+                    ForEach(visibleItems) { item in
                         Button {
                             editingItem = item
                         } label: {
@@ -6270,7 +6341,7 @@ struct ExpenseView: View {
                         .listRowBackground(Theme.cream)
                     }
                     .onDelete { offsets in
-                        let ids = offsets.map { sorted[$0].id }
+                        let ids = offsets.map { visibleItems[$0].id }
                         store.items.removeAll { ids.contains($0.id) }
                     }
                 }
@@ -6549,9 +6620,9 @@ struct ShoppingListView: View {
                 } label: {
                     Image(systemName: "plus")
                         .font(.subheadline.bold())
-                        .foregroundStyle(Theme.cream)
+                        .foregroundStyle(Theme.buttonText)
                         .padding(16)
-                        .background(Theme.pink)
+                        .background(Theme.buttonFill)
                         .clipShape(Circle())
                 }
             }
@@ -7644,7 +7715,7 @@ struct PeriodView: View {
 }
 
 
-// 姨媽來了浮動日曆:跟時光手帳一樣，今天這一週在第二排，標經期與預計經期
+// 姨媽來了日曆:無限上下滑看前後月份,標經期與預計經期
 struct PeriodCalendarView: View {
     let records: [PeriodRecord]
     var pillDays: [Date] = []
@@ -7657,9 +7728,7 @@ struct PeriodCalendarView: View {
     let onToggleDay: (Date) -> Void
 
     @State private var selectedDay: Date
-    @State private var weekOffset = 0
-    @State private var showingMonthPicker = false
-    @State private var lastSwipeEndedAt: Date?
+    @State private var calendarResetToken = 0
     @State private var menuDay: Date?
 
     init(records: [PeriodRecord], pillDays: [Date] = [], sexDays: [Date] = [],
@@ -7680,36 +7749,10 @@ struct PeriodCalendarView: View {
         _selectedDay = State(initialValue: Calendar.current.startOfDay(for: Date()))
     }
 
-    private var gridDays: [Date] {
-        NoahFloatingCalendar.gridDays(weekOffset: weekOffset)
-    }
-
-    // 上下箭頭移一週:selectedDay 跟著移,標題年月才會跟著格子走。
-    private func moveWeeks(_ delta: Int) {
-        withAnimation(.easeInOut(duration: 0.2)) {
-            weekOffset += delta
-            selectedDay = Calendar.current.date(
-                byAdding: .day, value: delta * 7, to: selectedDay)
-                ?? selectedDay
-        }
-    }
-
-    // 左右滑切換月份:往左滑下個月、往右滑上個月。
-    private func moveMonths(_ delta: Int) {
-        let moved = NoahFloatingCalendar.shifted(selectedDay,
-                                                 byMonths: delta)
-        withAnimation(.easeInOut(duration: 0.2)) {
-            selectedDay = moved.day
-            weekOffset = moved.weekOffset
-        }
-    }
-
     private func goToday() {
         NoahHaptics.tap()
-        withAnimation(.easeInOut(duration: 0.2)) {
-            selectedDay = Calendar.current.startOfDay(for: Date())
-            weekOffset = 0
-        }
+        selectedDay = Calendar.current.startOfDay(for: Date())
+        calendarResetToken += 1
     }
 
     private func isPeriodDay(_ day: Date) -> Bool {
@@ -7741,132 +7784,79 @@ struct PeriodCalendarView: View {
     var body: some View {
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: Date())
-        let year = calendar.component(.year, from: selectedDay)
-        let month = calendar.component(.month, from: selectedDay)
 
         // 此日曆在 List 的一列裡:列內所有按鈕都必須加
-        // .buttonStyle(.plain),否則 SwiftUI 把整列當一個按鈕,
-        // 點任何地方會同時觸發列內全部按鈕(上下箭頭、今天、
-        // 35 個日期),最後一個日期在下個月,於是點今天跳下個月、
-        // 箭頭看起來失效。全部 plain 後各按各的。
+        // .buttonStyle(.plain),否則 SwiftUI 把整列當一個按鈕。
         VStack(spacing: 6) {
             HStack {
-                Button { moveWeeks(-1) } label: {
-                    Image(systemName: "chevron.up")
-                        .foregroundStyle(Theme.pink)
-                        .frame(width: 44, height: 32)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                Spacer()
-                // 點標題年月選月份 (滾輪),標題旁不放下箭頭
-                Button { showingMonthPicker = true } label: {
-                    Text(NoahDate.monthTitle(year: year, month: month))
-                        .font(.subheadline.bold())
-                        .foregroundStyle(Theme.pink)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                Spacer()
-                Button { moveWeeks(1) } label: {
-                    Image(systemName: "chevron.down")
-                        .foregroundStyle(Theme.pink)
-                        .frame(width: 44, height: 32)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-
-            HStack {
+                Text("上下滑看前後月份")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.muted)
                 Spacer()
                 Button { goToday() } label: {
                     Text("今天")
                         .font(.caption.bold())
-                        .foregroundStyle(Theme.cream)
+                        .foregroundStyle(Theme.buttonText)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 5)
-                        .background(Theme.pink)
+                        .background(Theme.buttonFill)
                         .clipShape(Capsule())
                 }
                 .buttonStyle(.plain)
             }
 
-            HStack(spacing: 0) {
-                ForEach(["一", "二", "三", "四", "五", "六", "日"], id: \.self) { weekday in
-                    Text(weekday)
-                        .font(.caption2.bold())
-                        .foregroundStyle(Theme.pink)
-                        .frame(maxWidth: .infinity)
-                }
-            }
+            NoahInfiniteCalendar(anchorDay: today,
+                                 resetToken: calendarResetToken,
+                                 height: 340) { day in
+                let isToday = calendar.isDate(day, inSameDayAs: today)
+                let isSelected = calendar.isDate(day, inSameDayAs: selectedDay)
+                let period = isPeriodDay(day)
+                let predicted = isPredictedDay(day)
 
-            LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible()), count: 7),
-                spacing: 3
-            ) {
-                ForEach(gridDays, id: \.self) { day in
-                    let inMonth = calendar.component(.month, from: day) == month
-                        && calendar.component(.year, from: day) == year
-                    let isToday = calendar.isDate(day, inSameDayAs: today)
-                    let isSelected = calendar.isDate(day, inSameDayAs: selectedDay)
-                    let period = isPeriodDay(day)
-                    let predicted = isPredictedDay(day)
-
-                    Button {
-                        selectedDay = day
-                        // 點日期跳登記選單(月經出血/吃避孕藥/性行為),
-                        // 不直接變經期。未來日期只選取不登記。
-                        // 剛左右滑完的放手不算點按,避免誤開選單。
-                        let justSwiped = lastSwipeEndedAt.map {
-                            Date().timeIntervalSince($0) < 0.4
-                        } ?? false
-                        if day <= today && !justSwiped {
-                            menuDay = day
-                        }
-                    } label: {
-                        VStack(spacing: 2) {
-                            Text("\(calendar.component(.day, from: day))")
-                                .font(isToday ? .subheadline.bold() : .subheadline)
-                                .foregroundStyle(period ? Theme.cream : Theme.pink)
-                            HStack(spacing: 2) {
-                                Circle()
-                                    .fill(period || predicted ? (period ? Theme.cream : Theme.pink) : Color.clear)
-                                    .frame(width: 5, height: 5)
-                                if pillDays.contains(calendar.startOfDay(for: day)) {
-                                    Circle().fill(Theme.blueEye)
-                                        .frame(width: 5, height: 5)
-                                }
-                                if sexDays.contains(calendar.startOfDay(for: day)) {
-                                    Circle().fill(Theme.yellowEye)
-                                        .frame(width: 5, height: 5)
-                                }
-                            }
-                            .frame(height: 5)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 34)
-                        .background(period ? Theme.nosePink : (predicted ? Theme.nosePink.opacity(0.18) : Theme.cream))
-                        .clipShape(Circle())
-                        .overlay {
-                            if predicted && !period {
-                                // 預計經期:虛線圈(今天也是預計日時縮到粗圈內側)
-                                Circle().stroke(Theme.nosePink, style: StrokeStyle(lineWidth: 1.5, dash: [3, 2.5]))
-                                    .padding(isToday ? 5 : 0)
-                            }
-                            if isToday {
-                                // 今天特殊標示:粗粉圈,經期時改米白粗圈以區分
-                                Circle().stroke(period ? Theme.cream : Theme.yellowEye, lineWidth: 3)
-                                    .padding(1)
-                            } else if isSelected && !period && !predicted {
-                                Circle().stroke(Theme.pink, lineWidth: 2)
-                            }
-                        }
-                        .opacity(inMonth ? 1 : 0.35)
+                Button {
+                    selectedDay = day
+                    // 點日期跳登記選單,不直接變經期。未來日期只選取。
+                    if day <= today {
+                        menuDay = day
                     }
-                    .buttonStyle(.plain)
+                } label: {
+                    VStack(spacing: 2) {
+                        Text("\(calendar.component(.day, from: day))")
+                            .font(isToday ? .subheadline.bold() : .subheadline)
+                            .foregroundStyle(period ? Theme.cream : Theme.pink)
+                        HStack(spacing: 2) {
+                            Circle()
+                                .fill(period || predicted ? (period ? Theme.cream : Theme.pink) : Color.clear)
+                                .frame(width: 5, height: 5)
+                            if pillDays.contains(calendar.startOfDay(for: day)) {
+                                Circle().fill(Theme.blueEye)
+                                    .frame(width: 5, height: 5)
+                            }
+                            if sexDays.contains(calendar.startOfDay(for: day)) {
+                                Circle().fill(Theme.yellowEye)
+                                    .frame(width: 5, height: 5)
+                            }
+                        }
+                        .frame(height: 5)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 34)
+                    .background(period ? Theme.nosePink : (predicted ? Theme.nosePink.opacity(0.18) : Theme.cream))
+                    .clipShape(Circle())
+                    .overlay {
+                        if predicted && !period {
+                            Circle().stroke(Theme.nosePink, style: StrokeStyle(lineWidth: 1.5, dash: [3, 2.5]))
+                                .padding(isToday ? 5 : 0)
+                        }
+                        if isToday {
+                            Circle().stroke(period ? Theme.cream : Theme.yellowEye, lineWidth: 3)
+                                .padding(1)
+                        } else if isSelected && !period && !predicted {
+                            Circle().stroke(Theme.pink, lineWidth: 2)
+                        }
+                    }
                 }
+                .buttonStyle(.plain)
             }
 
             HStack(spacing: 16) {
@@ -7899,27 +7889,13 @@ struct PeriodCalendarView: View {
             }
             .padding(.top, 2)
 
-            Text("點日期登記月經出血/吃避孕藥/性行為,左右滑看前後月")
+            Text("點日期登記月經出血/吃避孕藥/性行為")
                 .font(.caption2)
                 .foregroundStyle(Theme.muted)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(12)
         .background(Theme.cream)
-        .contentShape(RoundedRectangle(cornerRadius: 20))
-        // 左右滑看前後月:同時辨識不擋日期點按,水平位移夠大
-        // 且比垂直明顯才切月,垂直捲動交給外層 List。
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 30)
-                .onEnded { value in
-                    let width = value.translation.width
-                    let height = value.translation.height
-                    guard abs(width) > 40,
-                          abs(width) > abs(height) * 1.5 else { return }
-                    lastSwipeEndedAt = Date()
-                    moveMonths(width < 0 ? 1 : -1)
-                }
-        )
         .confirmationDialog(
             menuDay.map { "\(NoahDate.text($0)) 登記" } ?? "登記",
             isPresented: Binding(
@@ -7939,15 +7915,6 @@ struct PeriodCalendarView: View {
             }
             Button("關閉", role: .cancel) { menuDay = nil }
         }
-        .sheet(isPresented: $showingMonthPicker) {
-            MonthYearPickerSheet(year: year, month: month) { y, m in
-                let jumped = NoahFloatingCalendar.jump(year: y, month: m)
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    selectedDay = jumped.day
-                    weekOffset = jumped.weekOffset
-                }
-            }
-        }
         .clipShape(RoundedRectangle(cornerRadius: 20))
         .overlay {
             RoundedRectangle(cornerRadius: 20)
@@ -7955,7 +7922,6 @@ struct PeriodCalendarView: View {
         }
         .shadow(color: Theme.pink.opacity(0.35), radius: 12, x: 0, y: 6)
     }
-
 }
 
 // MARK: - 姨媽來了與 Apple 健康經期雙向同步
