@@ -3464,25 +3464,6 @@ struct EventsCalendarView: View {
                     }
                 }
         )
-        .confirmationDialog(
-            menuDay.map { "\(NoahDate.text($0)) 登記" } ?? "登記",
-            isPresented: Binding(
-                get: { menuDay != nil },
-                set: { if !$0 { menuDay = nil } }),
-            titleVisibility: .visible
-        ) {
-            if let day = menuDay {
-                ForEach(PeriodDayMark.allCases, id: \.self) { mark in
-                    Button(isMarked(mark, day)
-                           ? "✓ \(mark.title)(點按取消登記)"
-                           : mark.title) {
-                        onToggleMark(mark, day)
-                        menuDay = nil
-                    }
-                }
-            }
-            Button("關閉", role: .cancel) { menuDay = nil }
-        }
         .sheet(isPresented: $showingMonthPicker) {
             MonthYearPickerSheet(year: year, month: month) { y, m in
                 let jumped = NoahFloatingCalendar.jump(year: y, month: m)
@@ -7896,6 +7877,25 @@ struct PeriodCalendarView: View {
                     moveMonths(width < 0 ? 1 : -1)
                 }
         )
+        .confirmationDialog(
+            menuDay.map { "\(NoahDate.text($0)) 登記" } ?? "登記",
+            isPresented: Binding(
+                get: { menuDay != nil },
+                set: { if !$0 { menuDay = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let day = menuDay {
+                ForEach(PeriodDayMark.allCases, id: \.self) { mark in
+                    Button(isMarked(mark, day)
+                           ? "✓ \(mark.title)(點按取消登記)"
+                           : mark.title) {
+                        onToggleMark(mark, day)
+                        menuDay = nil
+                    }
+                }
+            }
+            Button("關閉", role: .cancel) { menuDay = nil }
+        }
         .sheet(isPresented: $showingMonthPicker) {
             MonthYearPickerSheet(year: year, month: month) { y, m in
                 let jumped = NoahFloatingCalendar.jump(year: y, month: m)
