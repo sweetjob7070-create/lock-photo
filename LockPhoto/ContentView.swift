@@ -115,13 +115,6 @@ struct GlassBarBackground: View {
             Rectangle()
                 .fill(Color.clear)
                 .glassEffect(.clear, in: Rectangle())
-                .mask {
-                    LinearGradient(
-                        stops: [.init(color: .white, location: 0),
-                                .init(color: .white, location: 0.88),
-                                .init(color: .clear, location: 1)],
-                        startPoint: .top, endPoint: .bottom)
-                }
         } else {
             Rectangle()
                 .fill(.ultraThinMaterial)
@@ -264,7 +257,7 @@ extension View {
     @ViewBuilder
     func glassScrollEdge() -> some View {
         if #available(iOS 26.0, *) {
-            self.scrollEdgeEffectStyle(.hard, for: .top)
+            self.scrollEdgeEffectStyle(.soft, for: .top)
         } else {
             self
         }
@@ -1055,7 +1048,7 @@ struct HomeFeatureCardView: View {
         } else if size == .xlarge {
             // 大卡:文字同一行放標題右邊靠右 (兩種狀態都顯示平均週期),
             // 下方有標題插畫縮小完整顯示 (scaledToFit 不裁切)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 8) {
                 titleRow(trailing: periodLargeTrailing(info))
                 if let info {
                     Color.clear
@@ -1065,8 +1058,7 @@ struct HomeFeatureCardView: View {
                                 .resizable().scaledToFit()
                         }
                         .clipShape(RoundedRectangle(cornerRadius: 12))
-                        .padding(.horizontal, -6)
-                        .padding(.vertical, -10)
+                        .padding(.top, 4)
                 }
             }
         }

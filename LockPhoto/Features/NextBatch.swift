@@ -384,6 +384,20 @@ final class SubscriptionStore: ObservableObject {
         return unique.count
     }
 
+    /// 網頁匯入專用:Apple 訂閱以這次「訂閱中」清單為準,
+    /// 之前誤匯入的未啟用筆數清掉;非 Apple 付款的手動筆數保留。
+    @discardableResult
+    func replaceAppleImported(_ imported: [SubscriptionItem]) -> Int {
+        let unique = SubscriptionTextParser.deduplicated(imported)
+        guard !unique.isEmpty else { return 0 }
+        let kept = items.filter {
+            $0.paymentMethod != "Apple"
+                && !SubscriptionTextParser.isJunkName($0.name)
+        }
+        items = kept
+        return mergeImported(unique)
+    }
+
     /// 手動把一筆扣款記到天天記帳,同一扣款日不重複記。
     func recordChargeToExpense(_ item: SubscriptionItem) -> Bool {
         guard let index = items.firstIndex(where: { $0.id == item.id }) else { return false }
@@ -579,7 +593,12 @@ enum SubscriptionTextParser {
     }
 
     private static func parseChunk(_ chunk: String) -> [SubscriptionItem] {
-        let lines = cleanedLines(chunk)
+        // 只匯入「訂閱中」區:未啟用/已過期區之後的筆數一律不抓。
+        // Apple 網頁列表是「訂閱中」在前、「未啟用」在後。
+        var lines = cleanedLines(chunk)
+        if let cut = lines.firstIndex(where: { isInactiveSectionHeader($0) }) {
+            lines = Array(lines[..<cut])
+        }
         guard !lines.isEmpty else { return [] }
         // 多個續訂/到期行 = 列表頁,逐筆切;只有一個 = 詳情頁整段解析,
         // 詳情頁下方的其他方案選項價格才不會被當成新訂閱。
@@ -921,12 +940,18 @@ enum SubscriptionTextParser {
     }
 
     private static func isSectionHeader(_ line: String) -> Bool {
-        ["有效", "有效訂閱", "已過期", "active", "expired"]
+        ["有效", "有效訂閱", "訂閱中", "已過期", "未啟用", "active", "expired", "inactive"]
+            .contains(line.lowercased())
+    }
+
+    /// 未啟用/已過期區標題:這區的訂閱不匯入。
+    private static func isInactiveSectionHeader(_ line: String) -> Bool {
+        ["未啟用", "已過期", "inactive", "expired"]
             .contains(line.lowercased())
     }
 
     private static func isExpiredSection(_ line: String) -> Bool {
-        line == "已過期" || line.lowercased() == "expired"
+        isInactiveSectionHeader(line)
     }
 
     private static func isRenewalStatusLine(_ line: String) -> Bool {
@@ -1209,6 +1234,7 @@ struct SubscriptionsView: View {
     @State private var showingShortcutGuide = false
     @State private var showingWebImport = false
     @State private var webImportPreview: [SubscriptionItem] = []
+    @State private var importIsWeb = false
     @State private var statusMessage = ""
 
     var body: some View {
@@ -1258,6 +1284,7 @@ struct SubscriptionsView: View {
             if !webImportPreview.isEmpty {
                 importedPreview = webImportPreview
                 webImportPreview = []
+                importIsWeb = true
                 showingImportConfirm = true
             }
         }) {
@@ -1422,7 +1449,10 @@ struct SubscriptionsView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("匯入") {
-                        let count = store.mergeImported(importedPreview)
+                        let count = importIsWeb
+                            ? store.replaceAppleImported(importedPreview)
+                            : store.mergeImported(importedPreview)
+                        importIsWeb = false
                         statusMessage = "已更新 \(count) 筆訂閱"
                         showingImportConfirm = false
                     }
@@ -1528,6 +1558,7 @@ struct SubscriptionsView: View {
                 statusMessage = "截圖裡讀不到訂閱,請截設定裡的訂閱項目頁再試"
             } else {
                 importedPreview = parsed
+                importIsWeb = false
                 showingImportConfirm = true
             }
         }
@@ -1543,6 +1574,9 @@ struct SubscriptionsView: View {
 
 private final class SubscriptionWebModel: NSObject, ObservableObject,
     WKNavigationDelegate, WKScriptMessageHandler {
+    /// 共用一份並保留整個 App 生命週期:登入狀態(cookie/session)
+    /// 不因關閉 sheet 就消失,下次開直接是訂閱列表,不重登。
+    static let shared = SubscriptionWebModel()
     let webView: WKWebView
     @Published var isLoading = true
     @Published var canGoBack = false
@@ -1732,7 +1766,7 @@ private struct SubscriptionWebViewRepresentable: UIViewRepresentable {
 struct SubscriptionWebImportView: View {
     let onParsed: ([SubscriptionItem]) -> Void
     @Environment(\.dismiss) private var dismiss
-    @StateObject private var model = SubscriptionWebModel()
+    @ObservedObject private var model = SubscriptionWebModel.shared
     @State private var statusMessage = ""
     @State private var isParsing = false
 
