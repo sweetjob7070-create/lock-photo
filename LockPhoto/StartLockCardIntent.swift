@@ -20,11 +20,13 @@ struct StartLockCardIntent: LiveActivityIntent {
     }
 }
 
-/// 捷徑「更新訂閱」最後一步:接收辨識出的訂閱頁文字,解析後更新訂閱管理。
+/// 捷徑「更新訂閱」最後一步:接收逐個訂閱詳情截圖辨識出的文字
+/// (每筆以 --- 分隔),解析名稱/方案/金額/續訂或到期日期/已取消後,
+/// 合併更新訂閱管理(同名更新,不重複新增)。
 struct ImportSubscriptionsIntent: AppIntent {
     static var title: LocalizedStringResource = "匯入訂閱"
     static var description = IntentDescription(
-        "把訂閱頁截圖辨識出的文字傳進諾雅方舟,更新訂閱清單。"
+        "把逐個訂閱詳情截圖辨識出的文字(每筆以 --- 分隔)傳進諾雅方舟,更新訂閱清單。"
     )
     static var openAppWhenRun: Bool = true
 
@@ -35,6 +37,10 @@ struct ImportSubscriptionsIntent: AppIntent {
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let parsed = SubscriptionTextParser.parse(text)
         let count = SubscriptionStore.shared.mergeImported(parsed)
+        if count == 0 {
+            return .result(
+                dialog: "讀不到訂閱,請確認有逐個點進訂閱詳情頁,等震動後再返回")
+        }
         return .result(dialog: "已更新 \(count) 筆訂閱")
     }
 }

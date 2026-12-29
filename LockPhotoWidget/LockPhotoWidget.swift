@@ -52,23 +52,39 @@ struct LockImageWidgetView: View {
     var body: some View {
         Group {
             if let image = entry.image {
+                // 不要外框:不加 padding/白底/圓角裁切,圖片本身顯示。
+                // renderingMode(.original) + 全彩模式,避免透明/染色模式下
+                // 系統把透明 PNG 當 template 染成一片空白。
                 Image(uiImage: image)
+                    .renderingMode(.original)
                     .resizable()
                     .scaledToFit()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(4)
-                    .background(Color.white)
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .carrierImageFullColor()
             } else {
                 VStack(spacing: 4) {
                     Image(systemName: "photo")
-                    Text("開啟鎖屏圖片選圖")
+                    Text("開啟諾雅方舟選載具圖片")
                         .font(.caption2)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        // 透明容器背景,不要用底色遮住圖片的透明部分
         .containerBackground(.clear, for: .widget)
+    }
+}
+
+private extension View {
+    /// iOS 18 起的染色/透明小工具模式預設會把圖片模板化;
+    /// 指定 fullColor 讓載具條碼圖片照原樣顯示。
+    @ViewBuilder
+    func carrierImageFullColor() -> some View {
+        if #available(iOS 18.0, *) {
+            self.widgetAccentedRenderingMode(.fullColor)
+        } else {
+            self
+        }
     }
 }
 
@@ -79,9 +95,10 @@ struct LockImageWidget: Widget {
         StaticConfiguration(kind: kind, provider: LockImageProvider()) { entry in
             LockImageWidgetView(entry: entry)
         }
-        .configurationDisplayName("鎖屏圖片")
-        .description("在鎖定畫面顯示你選的圖片，不會出現在動態島。")
-        .supportedFamilies([.accessoryRectangular, .systemSmall, .systemMedium, .systemLarge, .systemExtraLarge])
+        .configurationDisplayName("載具條碼(圖片)")
+        .description("桌面中號顯示載具條碼圖片,不要外框,透明模式也會顯示圖片。")
+        .supportedFamilies([.systemMedium])
+        .contentMarginsDisabled()
     }
 }
 
@@ -421,8 +438,8 @@ struct CarrierSummaryWidget: Widget {
             FeatureSummaryView(title: "載具條碼", systemImage: "barcode", entry: entry)
         }
         .configurationDisplayName("載具條碼")
-        .description("鎖屏卡狀態與剩餘時間。")
-        .supportedFamilies(featureFamilies)
+        .description("鎖屏卡狀態與剩餘時間,桌面中號。")
+        .supportedFamilies([.systemMedium])
     }
 }
 

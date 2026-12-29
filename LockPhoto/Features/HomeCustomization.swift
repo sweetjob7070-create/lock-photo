@@ -500,16 +500,18 @@ struct HomeFeatureLabelView: View {
                         .font(.body.bold())
                         .foregroundStyle(Theme.pink)
                         .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
+                        .minimumScaleFactor(0.8)
                     if feature.isLockable {
                         HomeLockBadgeView()
                     }
                 }
                 if showsSubtitle {
                     Text(feature.subtitle)
-                        .font(.footnote)
+                        .font(.caption)
                         .foregroundStyle(Theme.pink.opacity(0.75))
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.8)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
@@ -612,7 +614,7 @@ struct FirstLaunchPickerView: View {
 struct HomeEditView: View {
     @ObservedObject private var store: HomeConfigStore
     @AppStorage(HelpTextSettings.showAllKey) private var showAllHints = false
-    @State private var hintDismissed = HelpTextSettings.hasSeen("homeEdit")
+    @State private var hintDismissed = DimHelpHintSettings.hasSeenCurrentVersion("homeEdit")
 
     init(store: HomeConfigStore = .shared) {
         _store = ObservedObject(wrappedValue: store)
@@ -620,25 +622,6 @@ struct HomeEditView: View {
 
     var body: some View {
         List {
-            if showAllHints || !hintDismissed {
-                Section {
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: "lightbulb")
-                            .foregroundStyle(Theme.pink)
-                        Text("開關決定功能出不出現在首頁,按住一列拖曳調整順序。關掉只是收起來,資料不會被刪掉。卡片大小與樣式點小圖選。")
-                            .font(.footnote)
-                            .foregroundStyle(Theme.pink)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        Button("知道了") {
-                            HelpTextSettings.markSeen("homeEdit")
-                            hintDismissed = true
-                        }
-                        .font(.footnote.bold())
-                        .foregroundStyle(Theme.pink)
-                    }
-                    .listRowBackground(Theme.soft)
-                }
-            }
             Section {
                 ForEach(store.orderedFeatures.filter { $0 != .settings }) { feature in
                     HStack(spacing: 12) {
@@ -757,6 +740,8 @@ struct HomeEditView: View {
         }
         .scrollContentBackground(.hidden)
         .creamPage(title: "首頁客製化")
+        .dimHelpHint(id: "homeEdit",
+            text: "開關決定功能出不出現在首頁,按住一列拖曳調整順序。關掉只是收起來,資料不會被刪掉。卡片大小與樣式點小圖選。")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 EditButton()

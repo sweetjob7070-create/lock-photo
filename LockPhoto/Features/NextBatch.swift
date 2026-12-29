@@ -225,6 +225,17 @@ enum SubscriptionCycle: String, Codable, CaseIterable {
         case .yearly: return 12
         }
     }
+
+    /// 金額後面的單位,例如 NT$90/月。
+    var unitText: String {
+        switch self {
+        case .weekly: return "週"
+        case .monthly: return "月"
+        case .quarterly: return "季"
+        case .halfYearly: return "半年"
+        case .yearly: return "年"
+        }
+    }
 }
 
 struct SubscriptionItem: Identifiable, Codable, Equatable {
@@ -239,8 +250,28 @@ struct SubscriptionItem: Identifiable, Codable, Equatable {
     var isCancelled: Bool = false
     var recordToExpense: Bool = false
     var lastRecordedChargeDate: Date?
+    // Optional so subscriptions saved before these fields existed still decode.
+    var plan: String?
+    var currency: String?
+
+    /// 解析不到日期時用的哨兵值,合併時不會蓋掉既有日期,畫面顯示日期未知。
+    static let unknownChargeDate = Date(timeIntervalSince1970: 0)
 
     var monthlyAmount: Double { amount / cycle.months }
+
+    var hasKnownChargeDate: Bool {
+        nextChargeDate.timeIntervalSince1970 > 86_400
+    }
+
+    /// 例如 NT$90、$2.99;金額未知(列表頁沒有價格)顯示金額未知。
+    var amountText: String {
+        guard amount > 0 else { return "金額未知" }
+        let symbol = currency ?? "NT$"
+        if amount == amount.rounded() {
+            return "\(symbol)\(Int(amount.rounded()))"
+        }
+        return String(format: "%@%.2f", symbol, amount)
+    }
 }
 
 final class SubscriptionStore: ObservableObject {
@@ -285,25 +316,59 @@ final class SubscriptionStore: ObservableObject {
         items.removeAll { $0.id == item.id }
     }
 
-    /// 匯入合併:同名更新金額/日期/取消狀態,不重複新增。回傳更新筆數。
+    /// 匯入合併:同名更新方案/金額/週期/日期/取消狀態,不重複新增。
+    /// 同名多筆時用方案分辨;解析不到的金額(0)與日期(哨兵值)不蓋既有資料。
+    /// 回傳實際合併/新增筆數。
     @discardableResult
     func mergeImported(_ imported: [SubscriptionItem]) -> Int {
+        let unique = SubscriptionTextParser.deduplicated(imported)
+        guard !unique.isEmpty else { return 0 }
         var updated = items
-        for incoming in imported {
-            let key = incoming.name.trimmingCharacters(in: .whitespaces).lowercased()
-            if let index = updated.firstIndex(where: {
-                $0.name.trimmingCharacters(in: .whitespaces).lowercased() == key
-            }) {
-                updated[index].amount = incoming.amount
-                updated[index].nextChargeDate = incoming.nextChargeDate
+        for incoming in unique {
+            let nameKey = SubscriptionTextParser.normalizedKey(incoming.name)
+            let sameName = updated.indices.filter {
+                SubscriptionTextParser.normalizedKey(updated[$0].name) == nameKey
+            }
+            let index: Int?
+            if sameName.count <= 1 {
+                index = sameName.first
+            } else if let plan = incoming.plan, !plan.isEmpty,
+                      let match = sameName.first(where: {
+                          SubscriptionTextParser.normalizedKey(updated[$0].plan ?? "")
+                              == SubscriptionTextParser.normalizedKey(plan)
+                      }) {
+                index = match
+            } else {
+                index = sameName.first
+            }
+            if let index {
+                updated[index].name = incoming.name
+                if let plan = incoming.plan,
+                   !plan.trimmingCharacters(in: .whitespaces).isEmpty {
+                    updated[index].plan = plan
+                }
+                if incoming.amount > 0 {
+                    updated[index].amount = incoming.amount
+                    updated[index].cycle = incoming.cycle
+                    if let currency = incoming.currency {
+                        updated[index].currency = currency
+                    }
+                }
+                if incoming.hasKnownChargeDate {
+                    updated[index].nextChargeDate = incoming.nextChargeDate
+                }
                 updated[index].isCancelled = incoming.isCancelled
-                if incoming.cycle != .monthly { updated[index].cycle = incoming.cycle }
+                if incoming.isTrial {
+                    updated[index].isTrial = true
+                    updated[index].trialEndDate = incoming.trialEndDate
+                        ?? (incoming.hasKnownChargeDate ? incoming.nextChargeDate : nil)
+                }
             } else {
                 updated.append(incoming)
             }
         }
         items = updated
-        return imported.count
+        return unique.count
     }
 
     /// 手動把一筆扣款記到天天記帳,同一扣款日不重複記。
@@ -347,7 +412,7 @@ final class SubscriptionStore: ObservableObject {
                 Self.schedule(
                     id: "noah.subscription.charge.\(item.id.uuidString)",
                     title: "訂閱快扣款了",
-                    body: "\(item.name) 將在 \(NoahDate.text(item.nextChargeDate)) 扣款 NT$ \(Int(item.amount.rounded()))",
+                    body: "\(item.name) 將在 \(NoahDate.text(item.nextChargeDate)) 扣款 \(item.amountText)",
                     date: Calendar.current.date(
                         byAdding: .day, value: -3, to: item.nextChargeDate))
                 if item.isTrial, let trialEnd = item.trialEndDate {
@@ -383,126 +448,619 @@ final class SubscriptionStore: ObservableObject {
 }
 
 // MARK: 訂閱文字解析 (截圖 OCR / 捷徑傳入文字共用)
+//
+// 捷徑逐個點進訂閱詳情截圖 OCR,每筆文字以 --- 分隔傳入,例如:
+//   iCloud+
+//   iCloud+ 200 GB 儲存空間方案
+//   NT$90/月
+//   續訂日期 2026年1月1日
+//   ---
+//   YouTube Premium
+//   個人方案
+//   NT$179/月
+//   將於2026年1月1日到期
+// 列表頁截圖(名稱+方案+續訂日期,通常沒有金額)也要能解析:
+//   iCloud+
+//   iCloud+ 200 GB
+//   續訂日期:2026年1月1日
+//   Apple Music
+//   個人方案
+//   續訂日期:2026年1月15日
 
 enum SubscriptionTextParser {
+    /// 解析整段文字(可含 --- 分隔的多筆詳情,或單張列表/詳情截圖)。
     static func parse(_ text: String) -> [SubscriptionItem] {
-        let lines = text.components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
+        let chunks = splitChunks(text)
         var results: [SubscriptionItem] = []
-        var pendingName: String?
+        for chunk in chunks {
+            results.append(contentsOf: parseChunk(chunk))
+        }
+        return deduplicated(results)
+    }
 
+    /// 同名同方案(或任一邊沒方案)視為同一筆,後者非空欄位蓋前者;
+    /// 同名不同方案保留兩筆。
+    static func deduplicated(_ items: [SubscriptionItem]) -> [SubscriptionItem] {
+        var result: [SubscriptionItem] = []
+        for item in items {
+            let sameName = result.indices.filter {
+                normalizedKey(result[$0].name) == normalizedKey(item.name)
+            }
+            if let index = sameName.first(where: { existing in
+                let oldPlan = normalizedKey(result[existing].plan ?? "")
+                let newPlan = normalizedKey(item.plan ?? "")
+                return oldPlan.isEmpty || newPlan.isEmpty || oldPlan == newPlan
+            }) {
+                if let plan = item.plan, !plan.isEmpty {
+                    result[index].plan = plan
+                }
+                if item.amount > 0 {
+                    result[index].amount = item.amount
+                    result[index].cycle = item.cycle
+                    if let currency = item.currency {
+                        result[index].currency = currency
+                    }
+                }
+                if item.hasKnownChargeDate {
+                    result[index].nextChargeDate = item.nextChargeDate
+                }
+                result[index].isCancelled = item.isCancelled
+                if item.isTrial {
+                    result[index].isTrial = true
+                    result[index].trialEndDate = item.trialEndDate
+                }
+            } else {
+                result.append(item)
+            }
+        }
+        return result
+    }
+
+    /// 比對用:小寫、去掉空白與符號(iCloud+ 與 iCloud + 視為同名)。
+    static func normalizedKey(_ text: String) -> String {
+        text.lowercased().filter { $0.isLetter || $0.isNumber }
+    }
+
+    // MARK: 分段
+
+    private static func splitChunks(_ text: String) -> [String] {
+        let normalized = normalizeFullWidth(text)
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        // 一整行 --- (3 個以上 -) 是分隔線
+        if let regex = try? NSRegularExpression(
+            pattern: #"(?m)^[ \t]*-{3,}[ \t]*$"#) {
+            let matches = regex.matches(
+                in: normalized,
+                range: NSRange(normalized.startIndex..., in: normalized))
+            if !matches.isEmpty {
+                var chunks: [String] = []
+                var cursor = normalized.startIndex
+                for match in matches {
+                    guard let range = Range(match.range, in: normalized) else {
+                        continue
+                    }
+                    chunks.append(String(normalized[cursor..<range.lowerBound]))
+                    cursor = range.upperBound
+                }
+                chunks.append(String(normalized[cursor...]))
+                return chunks.filter {
+                    !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                }
+            }
+        }
+        // 保險:--- 沒有獨立成行時也切
+        if normalized.contains("---") {
+            return normalized.components(separatedBy: "---").filter {
+                !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+        }
+        return [normalized]
+    }
+
+    private static func parseChunk(_ chunk: String) -> [SubscriptionItem] {
+        let lines = cleanedLines(chunk)
+        guard !lines.isEmpty else { return [] }
+        // 多個續訂/到期行 = 列表頁,逐筆切;只有一個 = 詳情頁整段解析,
+        // 詳情頁下方的其他方案選項價格才不會被當成新訂閱。
+        let renewalLines = lines.filter {
+            !isButtonOrSettingLine($0) && isRenewalStatusLine($0)
+        }.count
+        if renewalLines > 1 {
+            return parseList(lines)
+        }
+        if let item = parseDetail(lines) {
+            return [item]
+        }
+        return parseList(lines)
+    }
+
+    // MARK: 草稿
+
+    private struct Draft {
+        var name: String?
+        var planLines: [String] = []
+        var amount: Double = 0
+        var currency: String?
+        var cycle: SubscriptionCycle = .monthly
+        var cycleIsExplicit = false
+        var hasPrice = false
+        var date: Date?
+        var isCancelled = false
+        var isTrial = false
+
+        mutating func addText(_ rawLine: String) {
+            let line = SubscriptionTextParser.cleanNameOrPlan(rawLine)
+            guard !line.isEmpty else { return }
+            if name == nil {
+                name = line
+            } else if SubscriptionTextParser.normalizedKey(line)
+                        == SubscriptionTextParser.normalizedKey(name ?? "") {
+                return // 名稱重複出現(導覽列標題+大標題)
+            } else if line.count <= 40,
+                      !planLines.contains(where: {
+                          SubscriptionTextParser.normalizedKey($0)
+                              == SubscriptionTextParser.normalizedKey(line)
+                      }) {
+                planLines.append(line)
+            }
+        }
+
+        mutating func applyPrice(_ price: PriceInfo) {
+            amount = price.amount
+            currency = price.currency
+            hasPrice = true
+            if let cycle = price.cycle {
+                self.cycle = cycle
+                cycleIsExplicit = true
+            }
+            // 價格同一行的前段:沒名稱就是名稱,有名稱就是方案
+            // (例如「iCloud+ 200 GB NT$90/月」在名稱 iCloud+ 之後,方案取 200 GB)
+            if let head = price.head {
+                if let name, head.hasPrefix(name) {
+                    let remainder = String(head.dropFirst(name.count))
+                        .trimmingCharacters(in: CharacterSet(charactersIn: " -・:"))
+                    if !remainder.isEmpty { addText(remainder) }
+                } else {
+                    addText(head)
+                }
+            }
+        }
+
+        func makeItem() -> SubscriptionItem? {
+            guard let name, !name.isEmpty,
+                  amount > 0 || date != nil || isCancelled else {
+                return nil
+            }
+            var finalCycle = cycle
+            if hasPrice && !cycleIsExplicit {
+                // 價格行沒寫單位時,看方案文字(年繳/月繳/週繳)
+                let planText = planLines.joined(separator: " ")
+                if let inferred = SubscriptionTextParser.cycleFromText(planText) {
+                    finalCycle = inferred
+                }
+            }
+            let plan = planLines.joined(separator: " ")
+            return SubscriptionItem(
+                name: name,
+                amount: amount,
+                cycle: finalCycle,
+                nextChargeDate: date ?? SubscriptionItem.unknownChargeDate,
+                isTrial: isTrial,
+                trialEndDate: isTrial ? date : nil,
+                isCancelled: isCancelled,
+                plan: plan.isEmpty ? nil : plan,
+                currency: currency)
+        }
+    }
+
+    // MARK: 詳情頁(整段一筆)
+
+    private static func parseDetail(_ lines: [String]) -> SubscriptionItem? {
+        var draft = Draft()
         for line in lines {
-            let amount = extractAmount(line)
-            let date = extractDate(line)
-            let cancelled = line.contains("到期") || line.contains("已取消")
-                || line.contains("不會續訂")
-            if amount == nil && date == nil {
-                if !isNoise(line) { pendingName = cleanName(line) }
+            if isSectionHeader(line) {
+                if isExpiredSection(line) { draft.isCancelled = true }
                 continue
             }
-            // 這行有金額或日期:名稱用同一行前段,或上一行記下的名稱
-            var name = nameFromLine(line) ?? pendingName ?? "未命名訂閱"
-            name = cleanName(name)
-            if name.isEmpty { name = "未命名訂閱" }
-            let cycle: SubscriptionCycle =
-                (line.contains("/年") || line.contains("每年")) ? .yearly
-                : (line.contains("/週") || line.contains("每週")) ? .weekly
-                : .monthly
-            if let index = results.firstIndex(where: {
-                $0.name.lowercased() == name.lowercased()
-            }) {
-                if let amount { results[index].amount = amount }
-                if let date { results[index].nextChargeDate = date }
-                if cancelled { results[index].isCancelled = true }
-            } else {
-                results.append(SubscriptionItem(
-                    name: name,
-                    amount: amount ?? 0,
-                    cycle: cycle,
-                    nextChargeDate: date ?? Date(),
-                    isCancelled: cancelled))
+            if let cycle = cycleOnlyLine(line) {
+                draft.cycle = cycle
+                draft.cycleIsExplicit = true
+                continue
             }
-            pendingName = nil
+            let price = extractPrice(line)
+            let date = extractDate(line)
+            let cancelled = isCancelledLine(line)
+            if cancelled { draft.isCancelled = true }
+            if isTrialLine(line) { draft.isTrial = true }
+
+            if let price {
+                // 只取第一個價格(目前方案);之後的是其他方案選項,忽略
+                if !draft.hasPrice { draft.applyPrice(price) }
+            }
+            if let date, draft.date == nil, !isIrrelevantDateLine(line),
+               draft.name != nil || draft.hasPrice || isRenewalStatusLine(line) {
+                // 名稱/價格都還沒出現的裸日期多半是狀態列,不要當續訂日
+                draft.date = date
+                if draft.name == nil, let head = dateLineHead(line) {
+                    draft.addText(head)
+                }
+            }
+            guard price == nil, date == nil, !cancelled, !isNoise(line) else {
+                continue
+            }
+            // 純文字行:第一行有意義文字是名稱,接著是方案;
+            // 日期之後的文字(按鈕、其他選項、說明)不再收
+            if draft.name == nil {
+                draft.addText(line)
+            } else if draft.date == nil, draft.planLines.count < 2 {
+                draft.addText(line)
+            }
         }
-        return results.filter { $0.amount > 0 || $0.isCancelled }
+        return draft.makeItem()
     }
+
+    // MARK: 列表頁(逐筆切)
+
+    private static func parseList(_ lines: [String]) -> [SubscriptionItem] {
+        var results: [SubscriptionItem] = []
+        var draft = Draft()
+        var sectionCancelled = false
+
+        func flush() {
+            if let item = draft.makeItem() { results.append(item) }
+            draft = Draft()
+            draft.isCancelled = sectionCancelled
+        }
+
+        for line in lines {
+            if isSectionHeader(line) {
+                // 有效/已過期是分區標題:先收上一筆,之後的筆數套用該區狀態
+                flush()
+                sectionCancelled = isExpiredSection(line)
+                draft.isCancelled = sectionCancelled
+                continue
+            }
+            if let cycle = cycleOnlyLine(line) {
+                draft.cycle = cycle
+                draft.cycleIsExplicit = true
+                continue
+            }
+            let price = extractPrice(line)
+            let date = extractDate(line)
+            let cancelled = isCancelledLine(line)
+            if cancelled { draft.isCancelled = true }
+            if isTrialLine(line) { draft.isTrial = true }
+
+            if let price {
+                if draft.hasPrice, draft.name != nil {
+                    // 上一筆已有名稱+價格又來新價格,先收上一筆
+                    flush()
+                }
+                draft.applyPrice(price)
+            }
+            if let date, !isIrrelevantDateLine(line) {
+                if draft.name == nil, let head = dateLineHead(line) {
+                    draft.addText(head)
+                }
+                if draft.date == nil { draft.date = date }
+                // 列表每筆以續訂/到期行結尾
+                flush()
+                continue
+            }
+            guard price == nil, !isNoise(line) else { continue }
+            if cancelled {
+                // 已取消單獨一行:下一行可能是到期日期,先不收尾
+                continue
+            }
+            // 純文字行:上一筆已有名稱+方案+價格/取消狀態時,這行是下一筆名稱
+            if draft.name != nil, !draft.planLines.isEmpty,
+               draft.hasPrice || draft.isCancelled {
+                flush()
+            } else if draft.name != nil, draft.planLines.count >= 2 {
+                flush()
+            }
+            draft.addText(line)
+        }
+        flush()
+        return results
+    }
+
+    // MARK: 行分類
+
+    private static func cleanedLines(_ chunk: String) -> [String] {
+        chunk.components(separatedBy: .newlines)
+            .map { line in
+                var text = line.trimmingCharacters(in: .whitespaces)
+                // 去掉行首符號(返回箭頭、勾選、項目符號)
+                while let first = text.first,
+                      "‹›<>«»•·✓✔☑-–—".contains(first) {
+                    text.removeFirst()
+                    text = text.trimmingCharacters(in: .whitespaces)
+                }
+                return text
+            }
+            .filter { !$0.isEmpty && isMeaningful($0) }
+    }
+
+    /// 排除狀態列時間、電量、純數字、純符號行。
+    private static func isMeaningful(_ line: String) -> Bool {
+        if line.range(of: #"^\d{1,2}:\d{2}$"#, options: .regularExpression) != nil {
+            return false
+        }
+        if line.range(of: #"^[\d\s%.,]+$"#, options: .regularExpression) != nil {
+            return false
+        }
+        return line.contains { $0.isLetter || $0.isNumber }
+    }
+
+    private static let noiseExact: Set<String> = [
+        "訂閱", "管理訂閱", "訂閱項目", "我的訂閱", "訂閱管理",
+        "取消訂閱", "續訂訂閱", "續訂", "取消", "完成", "繼續", "下一個",
+        "上一步", "確定", "關閉", "返回", "設定", "帳號", "帳戶",
+        "媒體與購買項目", "購買項目", "選項", "其他選項", "方案選項",
+        "查看所有方案", "變更方案", "方案", "價格", "名稱",
+        "續訂日期", "到期日期", "到期日", "下次扣款日", "扣款日",
+        "Apple", "Apple Inc.", "Apple ID",
+        "subscriptions", "manage subscriptions", "cancel subscription",
+        "options", "settings", "subscribe", "renew", "plan", "price",
+        "renewal date", "expires", "account", "NT$", "$", "NT",
+    ]
 
     private static func isNoise(_ line: String) -> Bool {
-        let noise = ["訂閱項目", "有效", "已過期", "管理訂閱", "取消訂閱",
-                     "Apple", "設定", "訂閱", "續訂", "方案", "查看"]
-        return noise.contains { line == $0 }
-    }
-
-    private static func cleanName(_ raw: String) -> String {
-        var name = raw
-        for token in ["訂閱", "方案", ":", "：", "-", "—"] {
-            name = name.replacingOccurrences(of: token, with: " ")
+        if noiseExact.contains(line) || noiseExact.contains(line.lowercased()) {
+            return true
         }
-        return name.trimmingCharacters(in: .whitespaces)
-    }
-
-    private static func nameFromLine(_ line: String) -> String? {
-        // 例:「iCloud+ NT$90/月」取金額前面的部分
-        guard let range = line.range(
-            of: #"(NT\$|\$|TWD)\s*[\d,]+"#, options: .regularExpression) else {
-            return nil
+        if isButtonOrSettingLine(line) { return true }
+        if line.contains("@") || line.lowercased().contains("http") {
+            return true
         }
-        let head = String(line[..<range.lowerBound])
-            .trimmingCharacters(in: .whitespaces)
-        return head.isEmpty ? nil : head
+        // 說明長句不是名稱/方案
+        if line.count > 60 { return true }
+        return false
     }
 
-    private static func extractAmount(_ line: String) -> Double? {
-        guard let match = line.range(
-            of: #"(?:NT\$|\$|TWD)\s*([\d,]+(?:\.\d+)?)"#,
-            options: .regularExpression) else { return nil }
-        let text = String(line[match])
-            .replacingOccurrences(of: "NT$", with: "")
-            .replacingOccurrences(of: "TWD", with: "")
-            .replacingOccurrences(of: "$", with: "")
-            .replacingOccurrences(of: ",", with: "")
-            .trimmingCharacters(in: .whitespaces)
-        return Double(text)
+    private static func isButtonOrSettingLine(_ line: String) -> Bool {
+        let buttons = ["取消訂閱", "續訂訂閱", "取消免費試用", "取消試用"]
+        if buttons.contains(line) { return true }
+        let settings = ["自動續訂", "續訂狀態", "管理訂閱", "訂閱項目"]
+        return settings.contains { line.hasPrefix($0) && !line.contains(":") }
     }
 
-    private static func extractDate(_ line: String) -> Date? {
-        let calendar = Calendar.current
-        let patterns: [(String, Bool)] = [
-            (#"(\d{4})年(\d{1,2})月(\d{1,2})日"#, true),
-            (#"(\d{4})/(\d{1,2})/(\d{1,2})"#, true),
-            (#"(\d{1,2})月(\d{1,2})日"#, false),
-        ]
-        for (pattern, hasYear) in patterns {
-            guard let regex = try? NSRegularExpression(pattern: pattern),
-                  let match = regex.firstMatch(
-                    in: line, range: NSRange(line.startIndex..., in: line))
-            else { continue }
-            func group(_ index: Int) -> Int? {
-                guard let range = Range(match.range(at: index), in: line) else {
-                    return nil
-                }
-                return Int(line[range])
-            }
-            var components = DateComponents()
-            if hasYear {
-                components.year = group(1)
-                components.month = group(2)
-                components.day = group(3)
-            } else {
-                components.year = calendar.component(.year, from: Date())
-                components.month = group(1)
-                components.day = group(2)
-            }
-            if let date = calendar.date(from: components) {
-                // 沒寫年份且已過期,多半是明年
-                if !hasYear && date < calendar.startOfDay(for: Date()) {
-                    return calendar.date(byAdding: .year, value: 1, to: date)
-                }
-                return date
+    private static func isSectionHeader(_ line: String) -> Bool {
+        ["有效", "有效訂閱", "已過期", "active", "expired"]
+            .contains(line.lowercased())
+    }
+
+    private static func isExpiredSection(_ line: String) -> Bool {
+        line == "已過期" || line.lowercased() == "expired"
+    }
+
+    private static func isRenewalStatusLine(_ line: String) -> Bool {
+        let lower = line.lowercased()
+        return line.contains("續訂日期") || line.contains("到期日")
+            || (line.contains("將於") && line.contains("到期"))
+            || line.contains("下次扣款")
+            || lower.contains("renews") || lower.contains("expires")
+    }
+
+    private static func isCancelledLine(_ line: String) -> Bool {
+        // 注意:「取消訂閱」是按鈕,不是已取消狀態
+        if isButtonOrSettingLine(line) { return false }
+        let markers = ["已取消", "不會續訂", "不再續訂", "將到期",
+                       "到期後不再", "訂閱已取消"]
+        if markers.contains(where: { line.contains($0) }) { return true }
+        if line.contains("將於") && line.contains("到期") { return true }
+        let lower = line.lowercased()
+        return lower.contains("cancelled") || lower.contains("canceled")
+            || lower.contains("expires") || lower.contains("will expire")
+    }
+
+    private static func isTrialLine(_ line: String) -> Bool {
+        if isButtonOrSettingLine(line) { return false }
+        return line.contains("免費試用") || line.contains("試用中")
+            || line.contains("試用至") || line.lowercased().contains("free trial")
+    }
+
+    private static func isIrrelevantDateLine(_ line: String) -> Bool {
+        let markers = ["購買日期", "開始日期", "訂閱日期", "加入日期",
+                       "上次扣款", "上次續訂", "建立日期"]
+        return markers.contains { line.contains($0) }
+    }
+
+    /// 整行只有週期單位(價格被 OCR 切成兩行時)。
+    private static func cycleOnlyLine(_ line: String) -> SubscriptionCycle? {
+        switch line {
+        case "/月", "每月", "月繳": return .monthly
+        case "/年", "每年", "年繳": return .yearly
+        case "/週", "/周", "每週", "每周", "週繳": return .weekly
+        case "/季", "每季", "季繳": return .quarterly
+        case "/半年", "每半年": return .halfYearly
+        default: return nil
+        }
+    }
+
+    private static func cycleFromText(_ text: String) -> SubscriptionCycle? {
+        let lower = text.lowercased()
+        if text.contains("半年") { return .halfYearly }
+        if text.contains("/季") || text.contains("每季") || text.contains("季繳")
+            || lower.contains("quarter") { return .quarterly }
+        if text.contains("/週") || text.contains("/周") || text.contains("每週")
+            || text.contains("週繳") || lower.contains("week") { return .weekly }
+        if text.contains("/年") || text.contains("每年") || text.contains("年繳")
+            || lower.contains("annual") || lower.contains("year")
+            || lower.contains("/yr") { return .yearly }
+        if text.contains("/月") || text.contains("每月") || text.contains("月繳")
+            || lower.contains("month") || lower.contains("/mo") { return .monthly }
+        return nil
+    }
+
+    private static func cleanNameOrPlan(_ raw: String) -> String {
+        var text = raw.trimmingCharacters(in: .whitespaces)
+        // 去掉標籤前綴,例如「訂閱項目:iCloud+」「方案:個人方案」
+        let labels = ["訂閱項目", "管理訂閱", "訂閱", "App名稱", "應用程式",
+                      "名稱", "服務", "方案"]
+        for label in labels where text.hasPrefix(label + ":") {
+            text = String(text.dropFirst(label.count + 1))
+                .trimmingCharacters(in: .whitespaces)
+            break
+        }
+        text = text.trimmingCharacters(
+            in: CharacterSet(charactersIn: " :・-–—"))
+        return text
+    }
+
+    /// 日期行前段的名稱,例如「iCloud+ 續訂日期:2026年1月1日」取 iCloud+。
+    private static func dateLineHead(_ line: String) -> String? {
+        let markers = ["續訂日期", "將於", "到期日", "下次扣款"]
+        for marker in markers {
+            if let range = line.range(of: marker) {
+                let head = String(line[..<range.lowerBound])
+                    .trimmingCharacters(in: CharacterSet(charactersIn: " :・-–—"))
+                if !head.isEmpty, !isNoise(head) { return head }
+                return nil
             }
         }
         return nil
+    }
+
+    // MARK: 金額
+
+    private struct PriceInfo {
+        var amount: Double
+        var currency: String?
+        var cycle: SubscriptionCycle?
+        var head: String?
+    }
+
+    private static func extractPrice(_ line: String) -> PriceInfo? {
+        let patterns: [(String, Bool)] = [
+            // (正規表達式, 第一組是否幣別)
+            (#"(NT\$|US\$|HK\$|\$|TWD|NTD|NT|¥|€|£)\s*([\d,]+(?:\.\d{1,2})?)"#, true),
+            (#"([\d,]+(?:\.\d{1,2})?)\s*元"#, false),
+            (#"([\d,]+(?:\.\d{1,2})?)\s*/\s*(?:月|年|週|周|季)"#, false),
+        ]
+        for (pattern, hasCurrency) in patterns {
+            guard let regex = try? NSRegularExpression(
+                    pattern: pattern, options: [.caseInsensitive]),
+                  let match = regex.firstMatch(
+                    in: line, range: NSRange(line.startIndex..., in: line)),
+                  let amountRange = Range(
+                    match.range(at: hasCurrency ? 2 : 1), in: line),
+                  let amount = Double(
+                    line[amountRange].replacingOccurrences(of: ",", with: "")),
+                  amount > 0 else {
+                continue
+            }
+            var currency: String?
+            if hasCurrency, let range = Range(match.range(at: 1), in: line) {
+                let symbol = line[range].uppercased()
+                currency = ["TWD", "NTD", "NT"].contains(symbol) ? "NT$" : symbol
+            } else if pattern.contains("元") {
+                currency = "NT$"
+            }
+            var head: String?
+            if let matchRange = Range(match.range, in: line) {
+                let prefix = String(line[..<matchRange.lowerBound])
+                    .trimmingCharacters(in: CharacterSet(charactersIn: " :・-–—"))
+                let labelSuffixes = ["價格", "費用", "金額", "售價"]
+                if !prefix.isEmpty, !isNoise(prefix),
+                   !labelSuffixes.contains(where: { prefix.hasSuffix($0) }),
+                   extractDate(prefix) == nil {
+                    head = prefix
+                }
+            }
+            return PriceInfo(amount: amount, currency: currency,
+                             cycle: cycleFromText(line), head: head)
+        }
+        return nil
+    }
+
+    // MARK: 日期
+
+    private static func extractDate(_ line: String) -> Date? {
+        let calendar = Calendar.current
+        func makeDate(year: Int, month: Int, day: Int) -> Date? {
+            guard (1...12).contains(month), (1...31).contains(day) else {
+                return nil
+            }
+            var components = DateComponents()
+            components.year = year
+            components.month = month
+            components.day = day
+            guard let date = calendar.date(from: components) else { return nil }
+            // 擋掉 2月30日 這種被 Calendar 自動進位的日期
+            let back = calendar.dateComponents([.year, .month, .day], from: date)
+            guard back.year == year, back.month == month, back.day == day else {
+                return nil
+            }
+            return date
+        }
+        func groups(_ pattern: String) -> [Int]? {
+            guard let regex = try? NSRegularExpression(
+                    pattern: pattern, options: [.caseInsensitive]),
+                  let match = regex.firstMatch(
+                    in: line, range: NSRange(line.startIndex..., in: line))
+            else { return nil }
+            var values: [Int] = []
+            for index in 1..<match.numberOfRanges {
+                guard let range = Range(match.range(at: index), in: line),
+                      let value = Int(line[range]) else { return nil }
+                values.append(value)
+            }
+            return values
+        }
+
+        if let values = groups(#"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日"#)
+            ?? groups(#"(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})"#) {
+            return makeDate(year: values[0], month: values[1], day: values[2])
+        }
+        // 英文月份,例如 Jan 1, 2026
+        let months = ["jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5,
+                      "jun": 6, "jul": 7, "aug": 8, "sep": 9, "oct": 10,
+                      "nov": 11, "dec": 12]
+        if let regex = try? NSRegularExpression(
+            pattern: #"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{1,2}),?\s+(\d{4})"#,
+            options: [.caseInsensitive]),
+           let match = regex.firstMatch(
+            in: line, range: NSRange(line.startIndex..., in: line)),
+           let monthRange = Range(match.range(at: 1), in: line),
+           let dayRange = Range(match.range(at: 2), in: line),
+           let yearRange = Range(match.range(at: 3), in: line),
+           let month = months[line[monthRange].lowercased()],
+           let day = Int(line[dayRange]), let year = Int(line[yearRange]) {
+            return makeDate(year: year, month: month, day: day)
+        }
+        if let values = groups(#"(\d{1,2})\s*月\s*(\d{1,2})\s*日"#) {
+            let year = calendar.component(.year, from: Date())
+            guard let date = makeDate(year: year, month: values[0],
+                                      day: values[1]) else { return nil }
+            // 沒寫年份且已過期,多半是明年
+            if date < calendar.startOfDay(for: Date()) {
+                return calendar.date(byAdding: .year, value: 1, to: date)
+            }
+            return date
+        }
+        return nil
+    }
+
+    /// 全形英數字與符號轉半形,OCR 偶爾會辨識成全形。
+    private static func normalizeFullWidth(_ text: String) -> String {
+        var result = ""
+        result.reserveCapacity(text.count)
+        for scalar in text.unicodeScalars {
+            switch scalar.value {
+            case 0xFF01...0xFF5E:
+                if let half = UnicodeScalar(scalar.value - 0xFEE0) {
+                    result.unicodeScalars.append(half)
+                }
+            case 0x3000:
+                result.append(" ")
+            default:
+                result.unicodeScalars.append(scalar)
+            }
+        }
+        return result
     }
 
     static func recognizeText(in image: UIImage) async -> String {
@@ -546,7 +1104,8 @@ struct SubscriptionsView: View {
                         .foregroundStyle(Theme.muted)
                 } else {
                     ForEach(store.items.sorted {
-                        $0.nextChargeDate < $1.nextChargeDate
+                        ($0.hasKnownChargeDate ? $0.nextChargeDate : Date.distantFuture)
+                            < ($1.hasKnownChargeDate ? $1.nextChargeDate : Date.distantFuture)
                     }) { item in
                         subscriptionRow(item)
                     }
@@ -564,7 +1123,7 @@ struct SubscriptionsView: View {
         }
         .creamPage(title: "訂閱管理")
         .helpHint(id: "subscriptions",
-                  text: "Apple 不開放讀取你的訂閱清單,所以用截圖或捷徑把訂閱頁文字傳進來解析。扣款前 3 天、試用到期前 2 天會提醒你。")
+                  text: "Apple 不開放讀取你的訂閱清單。先點「加入更新訂閱捷徑」裝好捷徑,之後點「更新訂閱」,逐個點進訂閱詳情、等震動、返回、選繼續,最後選完成就會自動更新。扣款前 3 天、試用到期前 2 天會提醒你。")
         .sheet(isPresented: $showingNew) {
             SubscriptionEditorView(item: nil)
         }
@@ -603,10 +1162,22 @@ struct SubscriptionsView: View {
         }
     }
 
+    /// 「更新訂閱」捷徑的 iCloud 分享連結(加入捷徑用)。
+    private static let shortcutInstallURL =
+        "https://www.icloud.com/shortcuts/1de83d93ad2d48ea89e65425f53f5ba8"
+
     private var updateSection: some View {
         VStack(spacing: 10) {
             Button { runUpdateShortcut() } label: {
                 PinkButtonLabel(title: "更新訂閱", systemImage: "arrow.triangle.2.circlepath")
+            }
+            Button { openShortcutInstallPage() } label: {
+                Label("加入更新訂閱捷徑", systemImage: "square.and.arrow.down")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(Theme.pink)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .pinkBorderBox()
             }
             HStack(spacing: 10) {
                 PhotosPicker(selection: $pickerItem, matching: .images) {
@@ -652,13 +1223,18 @@ struct SubscriptionsView: View {
                         .clipShape(Capsule())
                 }
                 Spacer()
-                Text("NT$ \(Int(item.amount.rounded()))/\(item.cycle.rawValue)")
+                Text(item.amount > 0
+                     ? "\(item.amountText)/\(item.cycle.unitText)"
+                     : item.amountText)
                     .font(.subheadline.bold())
                     .foregroundStyle(Theme.pink)
             }
-            Text(item.isCancelled
-                 ? "\(NoahDate.text(item.nextChargeDate)) 到期,不再扣款"
-                 : "下次扣款 \(NoahDate.text(item.nextChargeDate))・\(item.paymentMethod)")
+            if let plan = item.plan, !plan.isEmpty {
+                Text(plan)
+                    .font(.footnote)
+                    .foregroundStyle(Theme.muted)
+            }
+            Text(subscriptionDateText(item))
                 .font(.footnote)
                 .foregroundStyle(Theme.muted)
             HStack(spacing: 10) {
@@ -691,7 +1267,7 @@ struct SubscriptionsView: View {
                 ForEach(importedPreview) { item in
                     VStack(alignment: .leading, spacing: 3) {
                         Text(item.name).font(.headline)
-                        Text("NT$ \(Int(item.amount.rounded()))・\(item.cycle.rawValue)・\(NoahDate.text(item.nextChargeDate))\(item.isCancelled ? "・已取消" : "")")
+                        Text(importPreviewText(item))
                             .font(.footnote)
                             .foregroundStyle(Theme.muted)
                     }
@@ -716,10 +1292,10 @@ struct SubscriptionsView: View {
     private var shortcutGuide: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("建立「更新訂閱」捷徑")
+                Text("「更新訂閱」捷徑教學")
                     .font(.title3.bold())
                     .foregroundStyle(Theme.pink)
-                Text("只要建立一次。之後在這頁點「更新訂閱」,就會自動跳到訂閱頁、截圖辨識、跳回諾雅方舟更新。")
+                Text("捷徑只要加入一次。之後在這頁點「更新訂閱」,捷徑會打開 Apple 訂閱列表,你逐個點進每個訂閱的詳情頁讓它截圖辨識,全部做完會自動跳回諾雅方舟更新金額、方案、續訂/到期日期和已取消狀態。")
                     .foregroundStyle(Theme.text)
                 ForEach(Array(guideSteps.enumerated()), id: \.offset) { index, step in
                     HStack(alignment: .top, spacing: 10) {
@@ -734,12 +1310,9 @@ struct SubscriptionsView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                Button {
-                    if let url = URL(string: "shortcuts://") {
-                        UIApplication.shared.open(url)
-                    }
-                } label: {
-                    PinkButtonLabel(title: "打開捷徑 App", systemImage: "wand.and.stars")
+                Button { openShortcutInstallPage() } label: {
+                    PinkButtonLabel(title: "加入更新訂閱捷徑",
+                                    systemImage: "square.and.arrow.down")
                 }
             }
             .padding()
@@ -749,15 +1322,43 @@ struct SubscriptionsView: View {
 
     private var guideSteps: [String] {
         [
-            "打開捷徑 App,點右上角 + 新增捷徑",
-            "加入動作「打開 URL」,填 itms-apps://apps.apple.com/account/subscriptions",
-            "加入動作「等待」,設 2 秒,讓訂閱頁載入",
-            "加入動作「截圖」",
-            "加入動作「從影像擷取文字」",
-            "加入動作「匯入訂閱」(諾雅方舟的動作),把擷取到的文字傳給它",
-            "捷徑名稱改成「更新訂閱」,按完成",
-            "回到諾雅方舟這頁,點「更新訂閱」就會自動執行",
+            "點這頁的「加入更新訂閱捷徑」,在開啟的頁面點「加入捷徑」(只要加入一次,已經加入過就跳過這步)",
+            "回到諾雅方舟訂閱管理,點「更新訂閱」",
+            "捷徑會打開 Apple 訂閱列表,點第一個訂閱,進到它的詳情頁",
+            "在詳情頁等手機震動一下,表示截圖辨識完成;震動前不要返回",
+            "返回訂閱列表,捷徑問要不要繼續時選「繼續」",
+            "點下一個訂閱進詳情頁,等震動,再返回選「繼續」,每個訂閱都這樣重複",
+            "最後一個訂閱做完返回後選「完成」,捷徑會把全部詳情文字傳回諾雅方舟,自動更新訂閱清單",
         ]
+    }
+
+    private func openShortcutInstallPage() {
+        if let url = URL(string: Self.shortcutInstallURL) {
+            UIApplication.shared.open(url)
+        }
+    }
+
+    private func subscriptionDateText(_ item: SubscriptionItem) -> String {
+        if item.isCancelled {
+            return item.hasKnownChargeDate
+                ? "\(NoahDate.text(item.nextChargeDate)) 到期,不再扣款"
+                : "已取消,不再扣款"
+        }
+        return item.hasKnownChargeDate
+            ? "下次扣款 \(NoahDate.text(item.nextChargeDate))・\(item.paymentMethod)"
+            : "下次扣款日期未知・\(item.paymentMethod)"
+    }
+
+    private func importPreviewText(_ item: SubscriptionItem) -> String {
+        var parts: [String] = []
+        if let plan = item.plan, !plan.isEmpty { parts.append(plan) }
+        parts.append(item.amount > 0
+                     ? "\(item.amountText)/\(item.cycle.unitText)"
+                     : item.amountText)
+        parts.append(item.hasKnownChargeDate
+                     ? NoahDate.text(item.nextChargeDate) : "日期未知")
+        if item.isCancelled { parts.append("已取消") }
+        return parts.joined(separator: "・")
     }
 
     private func runUpdateShortcut() {
@@ -795,6 +1396,7 @@ struct SubscriptionEditorView: View {
     let item: SubscriptionItem?
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
+    @State private var planText = ""
     @State private var amountText = ""
     @State private var cycle: SubscriptionCycle = .monthly
     @State private var nextChargeDate = Date()
@@ -809,6 +1411,7 @@ struct SubscriptionEditorView: View {
             Form {
                 Section("訂閱") {
                     TextField("名稱,例如 iCloud+", text: $name)
+                    TextField("方案,例如個人方案、200 GB(可留空)", text: $planText)
                     TextField("金額", text: $amountText)
                         .keyboardType(.decimalPad)
                     Picker("週期", selection: $cycle) {
@@ -851,9 +1454,13 @@ struct SubscriptionEditorView: View {
             .onAppear {
                 guard let item else { return }
                 name = item.name
-                amountText = String(Int(item.amount.rounded()))
+                planText = item.plan ?? ""
+                amountText = item.amount > 0
+                    ? (item.amount == item.amount.rounded()
+                        ? String(Int(item.amount.rounded())) : String(item.amount))
+                    : ""
                 cycle = item.cycle
-                nextChargeDate = item.nextChargeDate
+                nextChargeDate = item.hasKnownChargeDate ? item.nextChargeDate : Date()
                 paymentMethod = item.paymentMethod
                 isTrial = item.isTrial
                 trialEndDate = item.trialEndDate ?? Date()
@@ -866,6 +1473,8 @@ struct SubscriptionEditorView: View {
     private func save() {
         var saved = item ?? SubscriptionItem(name: name, amount: 0)
         saved.name = name.trimmingCharacters(in: .whitespaces)
+        let trimmedPlan = planText.trimmingCharacters(in: .whitespaces)
+        saved.plan = trimmedPlan.isEmpty ? nil : trimmedPlan
         saved.amount = Double(amountText) ?? 0
         saved.cycle = cycle
         saved.nextChargeDate = nextChargeDate
@@ -1033,7 +1642,9 @@ enum WidgetSummaryWriter {
         result["subscriptions"] =
             ["每月 NT$ \(Int(subscriptions.monthlyTotal.rounded()))"]
             + active.prefix(4).map {
-                "\($0.name) \(NoahDate.text($0.nextChargeDate)) 扣款"
+                $0.hasKnownChargeDate
+                    ? "\($0.name) \(NoahDate.text($0.nextChargeDate)) 扣款"
+                    : $0.name
             }
 
         return result

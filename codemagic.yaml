@@ -22,6 +22,10 @@ workflows:
         script: |
           base64 -D -i NoahHand-Regular.ttf.b64 -o LockPhoto/NoahHand-Regular.ttf
           base64 -D -i NoahHand-Medium.ttf.b64 -o LockPhoto/NoahHand-Medium.ttf
+          for n in periodPhase1 periodPhase2 periodPhase3 periodPhase4 periodPhase5 periodPhase6 periodCard1 periodCard2 periodCard3 periodCard4 periodCard5 periodCard6; do
+            mkdir -p "LockPhoto/Assets.xcassets/$n.imageset"
+            base64 -D -i "$n.jpg.b64" -o "LockPhoto/Assets.xcassets/$n.imageset/$n.jpg"
+          done
       - name: Install XcodeGen and generate project
         script: |
           brew install xcodegen
@@ -78,6 +82,10 @@ workflows:
           done
           base64 -D -i NoahHand-Regular.ttf.b64 -o LockPhoto/NoahHand-Regular.ttf
           base64 -D -i NoahHand-Medium.ttf.b64 -o LockPhoto/NoahHand-Medium.ttf
+          for n in periodPhase1 periodPhase2 periodPhase3 periodPhase4 periodPhase5 periodPhase6 periodCard1 periodCard2 periodCard3 periodCard4 periodCard5 periodCard6; do
+            mkdir -p "LockPhoto/Assets.xcassets/$n.imageset"
+            base64 -D -i "$n.jpg.b64" -o "LockPhoto/Assets.xcassets/$n.imageset/$n.jpg"
+          done
       - name: Generate project
         script: |
           brew install xcodegen
@@ -140,6 +148,10 @@ workflows:
           done
           base64 -D -i NoahHand-Regular.ttf.b64 -o LockPhoto/NoahHand-Regular.ttf
           base64 -D -i NoahHand-Medium.ttf.b64 -o LockPhoto/NoahHand-Medium.ttf
+          for n in periodPhase1 periodPhase2 periodPhase3 periodPhase4 periodPhase5 periodPhase6 periodCard1 periodCard2 periodCard3 periodCard4 periodCard5 periodCard6; do
+            mkdir -p "LockPhoto/Assets.xcassets/$n.imageset"
+            base64 -D -i "$n.jpg.b64" -o "LockPhoto/Assets.xcassets/$n.imageset/$n.jpg"
+          done
       - name: Generate project and set build number
         script: |
           brew install xcodegen

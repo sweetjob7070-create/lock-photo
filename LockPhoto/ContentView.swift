@@ -108,12 +108,25 @@ struct PageTitle: View {
 }
 
 extension View {
+    /// 往上捲時上方玻璃透透效果:iOS 26 用系統 scroll edge,
+    /// 較舊版本靠 creamPage 的 navigationBar 毛玻璃材質。
+    @ViewBuilder
+    func glassScrollEdge() -> some View {
+        if #available(iOS 26.0, *) {
+            self.scrollEdgeEffectStyle(.soft, for: .top)
+        } else {
+            self
+        }
+    }
+
     func creamPage(title: String) -> some View {
         self
+            .glassScrollEdge()
             .background(Theme.cream.ignoresSafeArea())
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(Theme.cream, for: .navigationBar)
+            // 毛玻璃:內容捲到標題列底下時透透的,不再是一條實色奶白
+            .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
             .keyboardDismissToolbar()
             .toolbar {
@@ -121,6 +134,13 @@ extension View {
                     PageTitle(title: title)
                 }
             }
+    }
+
+    /// 新手引導:整頁變暗 + 中央提示卡突出。
+    /// 開發期每次更新 (CFBundleVersion 改變) 後,第一次進該功能就跳;
+    /// 設定裡打開「顯示全部說明」時每次進都跳。
+    func dimHelpHint(id: String, text: String) -> some View {
+        modifier(DimHelpHintModifier(id: id, text: text))
     }
 
     func keyboardDismissToolbar() -> some View {
@@ -156,6 +176,86 @@ extension View {
                 RoundedRectangle(cornerRadius: 16)
                     .stroke(Theme.pink, lineWidth: 1.5)
             }
+    }
+}
+
+// MARK: - 新手引導 (變暗突出提示卡)
+
+enum DimHelpHintSettings {
+    private static let seenVersionKey = "noah.help.dimSeenVersion.v1"
+
+    static var currentBuild: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion")
+            as? String ?? "0"
+    }
+
+    static func hasSeenCurrentVersion(_ id: String) -> Bool {
+        let seen = UserDefaults.standard.dictionary(forKey: seenVersionKey)
+            as? [String: String] ?? [:]
+        return seen[id] == currentBuild
+    }
+
+    static func markSeenCurrentVersion(_ id: String) {
+        var seen = UserDefaults.standard.dictionary(forKey: seenVersionKey)
+            as? [String: String] ?? [:]
+        seen[id] = currentBuild
+        UserDefaults.standard.set(seen, forKey: seenVersionKey)
+        HelpTextSettings.markSeen(id)
+    }
+}
+
+struct DimHelpHintModifier: ViewModifier {
+    let id: String
+    let text: String
+    @AppStorage(HelpTextSettings.showAllKey) private var showAll = false
+    @State private var showing = false
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                if showing {
+                    ZStack {
+                        Color.black.opacity(0.5)
+                            .ignoresSafeArea()
+                            .onTapGesture { dismiss() }
+                        VStack(spacing: 14) {
+                            Image(systemName: "lightbulb.fill")
+                                .font(.title2)
+                                .foregroundStyle(Theme.yellowEye)
+                            Text(text)
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.text)
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Button("知道了") { dismiss() }
+                                .font(.subheadline.bold())
+                                .foregroundStyle(Theme.onPink)
+                                .padding(.horizontal, 28)
+                                .padding(.vertical, 10)
+                                .background(Capsule().fill(Theme.pink))
+                                .buttonStyle(.plain)
+                        }
+                        .padding(22)
+                        .frame(maxWidth: 320)
+                        .background(Theme.card)
+                        .clipShape(RoundedRectangle(cornerRadius: 20))
+                        .shadow(color: .black.opacity(0.3), radius: 20, y: 8)
+                        .padding(.horizontal, 28)
+                    }
+                    .transition(.opacity)
+                }
+            }
+            .animation(.easeInOut(duration: 0.2), value: showing)
+            .onAppear {
+                if showAll || !DimHelpHintSettings.hasSeenCurrentVersion(id) {
+                    showing = true
+                }
+            }
+    }
+
+    private func dismiss() {
+        DimHelpHintSettings.markSeenCurrentVersion(id)
+        showing = false
     }
 }
 
@@ -442,6 +542,7 @@ struct ContentView: View {
                     .padding(.top, 24)
                     .padding(.bottom, 24)
                 }
+                .glassScrollEdge()
             }
             .background(Theme.cream.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
@@ -535,13 +636,13 @@ struct ContentView: View {
     private func destination(for feature: HomeFeature) -> some View {
         switch feature {
         case .habit:
-            HabitView().helpHint(id: "habit",
+            HabitView().dimHelpHint(id: "habit",
                 text: "點圓圈打卡,連續天數慢慢累積,斷了也不會懲罰你。")
         case .period:
-            PeriodView().helpHint(id: "period",
+            PeriodView().dimHelpHint(id: "period",
                 text: "記錄經期開始和結束,App 會預測下次日期,並可同步 Apple 健康。")
         case .notes:
-            NotesView().helpHint(id: "notes",
+            NotesView().dimHelpHint(id: "notes",
                 text: "記事、提醒和行事曆在這裡,和 Apple 提醒事項、行事曆雙向同步。")
         case .diary:
             // 鎖定系統閘門:有舊 PIN 時自動維持上鎖,進去先 Face ID、
@@ -549,19 +650,19 @@ struct ContentView: View {
             LockGateView(feature: .diary) { DiaryView() }
                 .lockPrompt(for: .diary)
         case .expense:
-            ExpenseView().helpHint(id: "expense",
+            ExpenseView().dimHelpHint(id: "expense",
                 text: "記支出和收入,薪水計算在這個功能裡面。")
         case .shopping:
-            ShoppingListView().helpHint(id: "shopping",
+            ShoppingListView().dimHelpHint(id: "shopping",
                 text: "要買的先記下來,買了打勾,消耗品可以設定重複提醒。")
         case .inventory:
-            InventoryView().helpHint(id: "inventory",
+            InventoryView().dimHelpHint(id: "inventory",
                 text: "記家裡庫存數量,低於門檻會提醒快沒了。")
         case .carrier:
-            CarrierView().helpHint(id: "carrier",
+            CarrierView().dimHelpHint(id: "carrier",
                 text: "選好載具圖片按「上島顯示4小時」,條碼會出現在鎖定畫面大卡。")
         case .album:
-            AlbumOrganizerView().helpHint(id: "album",
+            AlbumOrganizerView().dimHelpHint(id: "album",
                 text: "App 只是媒介,不儲存你的照片影片,刪除會跳系統確認。")
         case .milestones:
             MilestonesView()
@@ -587,46 +688,83 @@ struct HomeFeatureCardView: View {
         layout ?? homeConfig.cardLayout(for: feature)
     }
 
+    /// 固定高度:同尺寸卡片一樣大對齊,文字再長也不撐大。
+    /// 特小 48、小/中 96、大 204 (2 格 + 列距 12)。
+    private var fixedHeight: CGFloat {
+        switch effectiveLayout.size {
+        case .tiny: return 48
+        case .small, .medium: return 96
+        case .xlarge: return 204
+        }
+    }
+
     var body: some View {
         let size = effectiveLayout.size
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: feature.systemImage)
-                    .foregroundStyle(accentColor)
-                Text(feature.title)
-                    .font(.subheadline.bold())
-                    .foregroundStyle(Theme.pink)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+        cardContent(size: size)
+            .frame(maxWidth: .infinity, maxHeight: .infinity,
+                   alignment: .topLeading)
+            .padding(size == .tiny ? 12 : 14)
+            .frame(height: fixedHeight)
+            .background(effectiveLayout.style == .brownFrame
+                        ? Theme.cream : Theme.card)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .overlay {
+                RoundedRectangle(cornerRadius: 16)
+                    .stroke(effectiveLayout.style == .brownFrame
+                            ? Theme.pink : Theme.soft,
+                            lineWidth: effectiveLayout.style == .brownFrame
+                            ? 1.5 : 1)
             }
-            if feature == .carrier && size != .tiny {
-                TimelineView(.periodic(from: .now, by: 1)) { _ in
-                    carrierCardContent(size: size)
-                }
-            } else if size != .tiny {
-                ForEach(summaryLines, id: \.self) { line in
+    }
+
+    private func titleRow(trailing: String? = nil) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: feature.systemImage)
+                .foregroundStyle(accentColor)
+            Text(feature.title)
+                .font(.subheadline.bold())
+                .foregroundStyle(Theme.pink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .truncationMode(.tail)
+            if let trailing {
+                Spacer(minLength: 4)
+                Text(trailing)
+                    .font(.footnote.bold().monospacedDigit())
+                    .foregroundStyle(Theme.muted)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+        }
+        .frame(height: 20)
+    }
+
+    @ViewBuilder
+    private func cardContent(size: HomeCardSize) -> some View {
+        if size == .tiny {
+            titleRow()
+                .frame(maxWidth: .infinity, maxHeight: .infinity,
+                       alignment: .leading)
+        } else if feature == .carrier {
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                carrierCardContent(size: size)
+            }
+        } else if feature == .period {
+            periodCardContent(size: size)
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                titleRow()
+                ForEach(Array(summaryLines.prefix(size == .xlarge ? 4 : 2)
+                    .enumerated()), id: \.offset) { _, line in
                     Text(line)
                         .font(.footnote)
                         .foregroundStyle(Theme.muted)
-                        .lineLimit(size == .xlarge ? 4 : 2)
+                        .lineLimit(size == .xlarge ? 2 : 1)
+                        .minimumScaleFactor(0.75)
+                        .truncationMode(.tail)
                 }
+                Spacer(minLength: 0)
             }
-        }
-        // 格子制高度:一格約 96pt,特小一半、大 2x2
-        .frame(maxWidth: .infinity,
-               minHeight: CGFloat(size.heightUnits) * 96
-                   + (size == .xlarge ? 12 : 0) - 32,
-               alignment: size == .tiny ? .leading : .topLeading)
-        .padding(size == .tiny ? 12 : 16)
-        .background(effectiveLayout.style == .brownFrame
-                    ? Theme.cream : Theme.card)
-        .clipShape(RoundedRectangle(cornerRadius: 16))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16)
-                .stroke(effectiveLayout.style == .brownFrame
-                        ? Theme.pink : Theme.soft,
-                        lineWidth: effectiveLayout.style == .brownFrame
-                        ? 1.5 : 1)
         }
     }
 
@@ -635,35 +773,168 @@ struct HomeFeatureCardView: View {
         let shown = LockCardService.hasVisibleCard
         let remaining = CarrierNotificationScheduler.remainingSeconds()
         if size == .small {
-            Text(shown ? "已顯示" : "未顯示")
-                .font(.footnote.bold()).foregroundStyle(Theme.muted)
-            Text(Self.hms(remaining))
-                .font(.footnote.monospacedDigit()).foregroundStyle(Theme.muted)
+            // 小卡文字全部置中
+            VStack(spacing: 4) {
+                HStack(spacing: 6) {
+                    Image(systemName: feature.systemImage)
+                        .foregroundStyle(accentColor)
+                    Text(feature.title)
+                        .font(.subheadline.bold())
+                        .foregroundStyle(Theme.pink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                }
+                Text(shown ? "已顯示" : "未顯示")
+                    .font(.footnote.bold()).foregroundStyle(Theme.muted)
+                Text(Self.hms(remaining))
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(Theme.muted)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .multilineTextAlignment(.center)
         } else if size == .medium {
+            // 中卡拿掉「載具條碼」標題,只留圖片 (白底留條碼安靜區)
             if let image = SharedStore.loadImage() {
                 Image(uiImage: image).resizable().scaledToFit()
-                    .frame(maxWidth: .infinity, maxHeight: 52)
-                    .background(Theme.cream)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
             } else {
-                Text("還沒設定圖片").font(.footnote).foregroundStyle(Theme.muted)
+                Text("還沒設定圖片")
+                    .font(.footnote).foregroundStyle(Theme.muted)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         } else if size == .xlarge {
-            Text("\(shown ? "已顯示" : "未顯示")  \(Self.hms(remaining))")
-                .font(.footnote.bold().monospacedDigit()).foregroundStyle(Theme.muted)
-            if let image = SharedStore.loadImage() {
-                Image(uiImage: image).resizable().scaledToFit()
-                    .frame(maxWidth: .infinity, maxHeight: 96)
-                    .background(Theme.cream)
+            VStack(alignment: .leading, spacing: 8) {
+                // 「已顯示 + 剩餘時間」放標題列靠右
+                titleRow(trailing: "\(shown ? "已顯示" : "未顯示") \(Self.hms(remaining))")
+                if let image = SharedStore.loadImage() {
+                    Image(uiImage: image).resizable().scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: 92)
+                        .background(Color.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+                Spacer(minLength: 0)
+                Button {
+                    Task { try? await CarrierNotificationScheduler.refreshCardNow() }
+                } label: {
+                    Label("上島計時提醒", systemImage: "bell.badge")
+                        .font(.footnote.bold()).foregroundStyle(Theme.onPink)
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .background(Capsule().fill(Theme.pink))
+                }.buttonStyle(.plain)
             }
-            Button {
-                Task { try? await CarrierNotificationScheduler.refreshCardNow() }
-            } label: {
-                Label("上島計時提醒", systemImage: "bell.badge")
-                    .font(.footnote.bold()).foregroundStyle(Theme.onPink)
-                    .padding(.horizontal, 12).padding(.vertical, 8)
-                    .background(Capsule().fill(Theme.pink))
-            }.buttonStyle(.plain)
         }
+    }
+
+    // MARK: 姨媽來了首頁卡 (小/中沒標題插畫、大有標題插畫)
+
+    @ViewBuilder
+    private func periodCardContent(size: HomeCardSize) -> some View {
+        let info = homeConfig.showPeriodCardOnHome
+            ? PeriodCycleInfo.make(
+                records: decode([PeriodRecord].self, key: "noah.period.v1") ?? [])
+            : nil
+        if size == .small {
+            // 小卡:沒標題插畫墊底柔邊,文字置中
+            ZStack {
+                if let info {
+                    Color.clear
+                        .overlay {
+                            Image(info.phase.cardImageName)
+                                .resizable().scaledToFill()
+                        }
+                        .overlay(Theme.cream.opacity(0.45))
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+                VStack(spacing: 3) {
+                    HStack(spacing: 5) {
+                        Image(systemName: feature.systemImage)
+                            .foregroundStyle(accentColor)
+                        Text(feature.title)
+                            .font(.subheadline.bold())
+                            .foregroundStyle(Theme.pink)
+                            .lineLimit(1).minimumScaleFactor(0.7)
+                    }
+                    ForEach(periodCardLines(info), id: \.self) { line in
+                        Text(line)
+                            .font(.footnote.bold())
+                            .foregroundStyle(Theme.text)
+                            .lineLimit(1).minimumScaleFactor(0.7)
+                    }
+                }
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 4)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if size == .medium {
+            // 中卡:內容同小卡,右邊沒標題插畫
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 5) {
+                    titleRow()
+                    ForEach(periodCardLines(info), id: \.self) { line in
+                        Text(line)
+                            .font(.footnote.bold())
+                            .foregroundStyle(Theme.muted)
+                            .lineLimit(1).minimumScaleFactor(0.75)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if let info {
+                    Image(info.phase.cardImageName)
+                        .resizable().scaledToFill()
+                        .frame(width: 118, height: 68)
+                        .clipped()
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                }
+            }
+        } else if size == .xlarge {
+            // 大卡:內容同小卡,下方有標題插畫
+            VStack(alignment: .leading, spacing: 6) {
+                titleRow()
+                ForEach(periodCardLines(info), id: \.self) { line in
+                    Text(line)
+                        .font(.footnote.bold())
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(1).minimumScaleFactor(0.75)
+                }
+                if let info {
+                    Color.clear
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .overlay {
+                            Image(info.phase.titledImageName)
+                                .resizable().scaledToFill()
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+            }
+        }
+    }
+
+    /// 經期/濾泡前期:還有幾天走 (7 - 週期天數) + 平均週期;
+    /// 其他時期:預計幾天後來 + 目前什麼期。
+    private func periodCardLines(_ info: PeriodCycleInfo?) -> [String] {
+        guard homeConfig.showPeriodCardOnHome else {
+            return ["經期紀錄與預測"]
+        }
+        guard let info else { return ["還沒有紀錄"] }
+        if info.phase == .menstrual || info.phase == .follicularEarly {
+            let left = 7 - info.cycleDay
+            let first = left > 0 ? "還有 \(left) 天走" : "預計今天走"
+            return [first, "平均週期 \(info.averageCycle) 天"]
+        }
+        let days = info.daysUntilNext
+        let first: String
+        if days > 0 {
+            first = "預計 \(days) 天後來"
+        } else if days == 0 {
+            first = "預計今天來"
+        } else {
+            first = "已晚 \(abs(days)) 天"
+        }
+        return [first, "目前\(info.phase.title)"]
     }
 
     static func hms(_ seconds: Int) -> String {
@@ -6369,6 +6640,281 @@ final class PeriodStore: ObservableObject {
     }
 }
 
+// MARK: - 六時期推算
+//
+// 依所有登記出血週期算平均週期與平均流血天數。
+// 排卵核心日 = 平均週期 - 14 為錨,排卵期為核心日起 3 天
+// (平均 28 天時是第 14-16 天)。其餘時期:
+// 月經期第 1-7 天、濾泡前期第 5-7 天 (與月經期重疊:
+// 還在流血算月經期,已停血算濾泡前期)、濾泡後期第 8 天到排卵前、
+// 黃體前期排卵後到下次月經前 7 天之前、黃體後期下次月經前 7 天。
+enum PeriodPhase: Int, CaseIterable {
+    case menstrual = 1
+    case follicularEarly
+    case follicularLate
+    case ovulation
+    case lutealEarly
+    case lutealLate
+
+    var title: String {
+        switch self {
+        case .menstrual: return "月經期"
+        case .follicularEarly: return "濾泡前期"
+        case .follicularLate: return "濾泡後期"
+        case .ovulation: return "排卵期"
+        case .lutealEarly: return "黃體前期"
+        case .lutealLate: return "黃體後期"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .menstrual: return "子宮內膜更新脫落"
+        case .follicularEarly: return "卵子卵泡開始成長"
+        case .follicularLate: return "子宮內膜開始增厚"
+        case .ovulation: return "成熟卵排到輸卵管"
+        case .lutealEarly: return "內膜增厚,著床備孕"
+        case .lutealLate: return "黃體萎縮,準備剝落"
+        }
+    }
+
+    /// 圓環六段貓咪色,依時期順序
+    var color: Color {
+        switch self {
+        case .menstrual: return Theme.hex(0x7A563E)       // 奶茶棕
+        case .follicularEarly: return Theme.hex(0x6F9BB8) // 藍眼
+        case .follicularLate: return Theme.hex(0xB98A2F)  // 黃眼
+        case .ovulation: return Theme.hex(0xC47B92)       // 肉球粉
+        case .lutealEarly: return Theme.hex(0x9A7F6D)     // 褐
+        case .lutealLate: return Theme.hex(0xFBF6EE)      // 奶白
+        }
+    }
+
+    /// 有標題插畫 (圓環中間、大卡下方)
+    var titledImageName: String { "periodPhase\(rawValue)" }
+    /// 沒標題插畫 (小卡、中卡)
+    var cardImageName: String { "periodCard\(rawValue)" }
+}
+
+struct PeriodCycleInfo {
+    let cycleDay: Int
+    let averageCycle: Int
+    let averageLength: Int
+    let phase: PeriodPhase
+    let daysUntilNext: Int
+    let ovulationDay: Int
+
+    static func make(records: [PeriodRecord],
+                     today: Date = Date()) -> PeriodCycleInfo? {
+        let calendar = Calendar.current
+        let todayStart = calendar.startOfDay(for: today)
+        let starts = Array(Set(records.map {
+            calendar.startOfDay(for: $0.startDate)
+        })).sorted()
+        guard let lastStart = starts.last else { return nil }
+
+        // 所有登記出血週期算平均 (相鄰開始日間隔)
+        let gaps = zip(starts.dropFirst(), starts).compactMap {
+            calendar.dateComponents([.day], from: $1, to: $0).day
+        }.filter { $0 > 0 }
+        let averageCycle = gaps.isEmpty ? 28
+            : Int((Double(gaps.reduce(0, +)) / Double(gaps.count)).rounded())
+
+        let lengths = records.compactMap { record -> Int? in
+            guard let end = record.endDate else { return nil }
+            let days = calendar.dateComponents(
+                [.day],
+                from: calendar.startOfDay(for: record.startDate),
+                to: calendar.startOfDay(for: end)).day ?? -1
+            return days >= 0 ? days + 1 : nil
+        }
+        let averageLength = lengths.isEmpty ? 5
+            : Int((Double(lengths.reduce(0, +))
+                   / Double(lengths.count)).rounded())
+
+        let cycleDay = max(1, (calendar.dateComponents(
+            [.day], from: lastStart, to: todayStart).day ?? 0) + 1)
+        let ovulationDay = averageCycle - 14
+
+        let lastRecord = records.max { $0.startDate < $1.startDate }
+        let stillBleeding: Bool
+        if let end = lastRecord?.endDate {
+            stillBleeding = todayStart <= calendar.startOfDay(for: end)
+        } else {
+            stillBleeding = cycleDay <= averageLength
+        }
+
+        let phase: PeriodPhase
+        if cycleDay <= 4 {
+            phase = .menstrual
+        } else if cycleDay <= 7 {
+            phase = stillBleeding ? .menstrual : .follicularEarly
+        } else if cycleDay < ovulationDay {
+            phase = .follicularLate
+        } else if cycleDay <= ovulationDay + 2 {
+            phase = .ovulation
+        } else if cycleDay <= averageCycle - 7 {
+            phase = .lutealEarly
+        } else {
+            phase = .lutealLate
+        }
+
+        return PeriodCycleInfo(
+            cycleDay: cycleDay,
+            averageCycle: averageCycle,
+            averageLength: averageLength,
+            phase: phase,
+            daysUntilNext: averageCycle - cycleDay + 1,
+            ovulationDay: ovulationDay)
+    }
+
+    /// 圓環六段各占天數 (總和約等於平均週期)
+    var segmentLengths: [Double] {
+        [
+            5,
+            2,
+            Double(max(1, ovulationDay - 8)),
+            3,
+            Double(max(1, averageCycle - 7 - (ovulationDay + 3) + 1)),
+            7
+        ]
+    }
+}
+
+/// 六時期圓環:六段貓咪色、鈴鐺指標、中間有標題插畫柔邊
+struct PeriodPhaseRingView: View {
+    let info: PeriodCycleInfo?
+
+    private let diameter: CGFloat = 300
+    private let lineWidth: CGFloat = 26
+
+    var body: some View {
+        VStack(spacing: 12) {
+            ZStack {
+                Circle().fill(Theme.soft.opacity(0.55))
+                segments
+                // 奶白段在奶白底上靠這圈細邊看得出來
+                Circle()
+                    .stroke(Theme.brownMarking.opacity(0.35), lineWidth: 1)
+                    .padding(0.5)
+                Circle()
+                    .stroke(Theme.brownMarking.opacity(0.35), lineWidth: 1)
+                    .padding(lineWidth - 0.5)
+                center
+                if let info {
+                    bell(info: info)
+                }
+            }
+            .frame(width: diameter, height: diameter)
+
+            if let info {
+                Text("\(info.phase.title):\(info.phase.detail)")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(Theme.pink)
+                    .multilineTextAlignment(.center)
+                Text("平均週期 \(info.averageCycle) 天 · 平均流血 \(info.averageLength) 天")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.muted)
+            }
+            legend
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 8)
+    }
+
+    private var segments: some View {
+        let lengths = info?.segmentLengths ?? [5, 2, 6, 3, 5, 7]
+        let total = lengths.reduce(0, +)
+        var starts: [Double] = []
+        var acc = 0.0
+        for length in lengths {
+            starts.append(acc / total)
+            acc += length
+        }
+        return ZStack {
+            ForEach(Array(PeriodPhase.allCases.enumerated()),
+                    id: \.element.rawValue) { index, phase in
+                Circle()
+                    .trim(from: starts[index] + 0.004,
+                          to: starts[index] + lengths[index] / total - 0.004)
+                    .stroke(phase.color,
+                            style: StrokeStyle(lineWidth: lineWidth,
+                                               lineCap: .butt))
+                    .rotationEffect(.degrees(-90))
+                    .padding(lineWidth / 2)
+            }
+        }
+    }
+
+    private var center: some View {
+        VStack(spacing: 2) {
+            Image((info?.phase ?? .menstrual).titledImageName)
+                .resizable().scaledToFill()
+                .frame(width: 150, height: 150)
+                .mask {
+                    RadialGradient(
+                        colors: [.white, .white.opacity(0.9), .clear],
+                        center: .center, startRadius: 48, endRadius: 76)
+                }
+            if let info {
+                Text("週期第 \(info.cycleDay) 天 · \(info.phase.title)")
+                    .font(.headline.bold())
+                    .foregroundStyle(Theme.pink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            } else {
+                Text("還沒有紀錄")
+                    .font(.headline.bold())
+                    .foregroundStyle(Theme.pink)
+                Text("點右上角 + 記錄這次開始日")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.muted)
+            }
+        }
+        .frame(width: diameter - lineWidth * 2 - 8)
+    }
+
+    private func bell(info: PeriodCycleInfo) -> some View {
+        let fraction = Double(min(max(info.cycleDay, 1), info.averageCycle))
+            / Double(max(info.averageCycle, 1))
+        let angle = (fraction - 0.5 / Double(max(info.averageCycle, 1)))
+            * 2 * Double.pi
+        let radius = (diameter - lineWidth) / 2
+        return Image(systemName: "bell.fill")
+            .font(.system(size: 15, weight: .bold))
+            .foregroundStyle(Theme.pink)
+            .frame(width: 32, height: 32)
+            .background(Circle().fill(Theme.card))
+            .overlay { Circle().stroke(Theme.pink, lineWidth: 1.5) }
+            .shadow(color: Theme.pink.opacity(0.35), radius: 4, y: 2)
+            .position(x: diameter / 2 + radius * CGFloat(sin(angle)),
+                      y: diameter / 2 - radius * CGFloat(cos(angle)))
+    }
+
+    private var legend: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3),
+                  spacing: 6) {
+            ForEach(PeriodPhase.allCases, id: \.rawValue) { phase in
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(phase.color)
+                        .overlay {
+                            Circle().stroke(
+                                Theme.brownMarking.opacity(0.4), lineWidth: 1)
+                        }
+                        .frame(width: 10, height: 10)
+                    Text(phase.title)
+                        .font(.caption2)
+                        .fontWeight(info?.phase == phase ? .bold : .regular)
+                        .foregroundStyle(Theme.pink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+            }
+        }
+    }
+}
+
 struct PeriodView: View {
     @StateObject private var store = PeriodStore()
     @State private var showingEditor = false
@@ -6378,65 +6924,41 @@ struct PeriodView: View {
         store.records.sorted { $0.startDate > $1.startDate }
     }
 
-    private var cycleGaps: [Int] {
-        let starts = sorted.map { Calendar.current.startOfDay(for: $0.startDate) }
-        guard starts.count >= 2 else { return [] }
-        var gaps: [Int] = []
-        for index in 0..<(starts.count - 1) {
-            let gap = Calendar.current.dateComponents(
-                [.day], from: starts[index + 1], to: starts[index]
-            ).day ?? 28
-            if gap >= 15 && gap <= 60 { gaps.append(gap) }
-        }
-        return gaps
-    }
-
-    // 平均週期：全部樣本加總除以樣本數
-    private var averageCycle: Double {
-        guard !cycleGaps.isEmpty else { return 28 }
-        return Double(cycleGaps.reduce(0, +)) / Double(cycleGaps.count)
-    }
-
-    private var averageLength: Int {
-        let lengths = sorted.compactMap { record -> Int? in
-            guard let end = record.endDate else { return nil }
-            let days = Calendar.current.dateComponents(
-                [.day],
-                from: Calendar.current.startOfDay(for: record.startDate),
-                to: Calendar.current.startOfDay(for: end)
-            ).day ?? 0
-            return days >= 1 && days <= 14 ? days + 1 : nil
-        }
-        guard !lengths.isEmpty else { return 5 }
-        return Int((Double(lengths.reduce(0, +)) / Double(lengths.count)).rounded())
+    /// 六時期推算:平均週期/流血天數都由所有登記紀錄算
+    private var info: PeriodCycleInfo? {
+        PeriodCycleInfo.make(records: store.records)
     }
 
     private var nextPredicted: Date? {
-        guard let last = sorted.first else { return nil }
+        guard let last = sorted.first, let info else { return nil }
         return Calendar.current.date(
-            byAdding: .day, value: Int(averageCycle.rounded()),
-            to: Calendar.current.startOfDay(for: last.startDate)
-        )
+            byAdding: .day, value: info.averageCycle,
+            to: Calendar.current.startOfDay(for: last.startDate))
     }
 
     var body: some View {
-        VStack(spacing: 14) {
-            PeriodCalendarView(
-                records: sorted,
-                nextPredicted: nextPredicted,
-                averageCycleDays: Int(averageCycle.rounded()),
-                averageLength: averageLength
-            )
-            .padding(.horizontal)
-            .padding(.top, 12)
-
-            if sorted.isEmpty {
-                Text("還沒有紀錄，點右上角 + 記錄這次開始日")
-                    .foregroundStyle(Theme.pink)
-                    .padding()
-                Spacer()
-            } else {
-                List {
+        // 六時期圓環在上、預計經期日曆在下、紀錄列表最後
+        List {
+            Section {
+                PeriodPhaseRingView(info: info)
+                    .listRowBackground(Theme.cream)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 8, leading: 16,
+                                              bottom: 4, trailing: 16))
+            }
+            Section {
+                PeriodCalendarView(
+                    records: sorted,
+                    nextPredicted: nextPredicted,
+                    averageCycleDays: info?.averageCycle ?? 28,
+                    averageLength: info?.averageLength ?? 5)
+                    .listRowBackground(Theme.cream)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16,
+                                              bottom: 8, trailing: 16))
+            }
+            if !sorted.isEmpty {
+                Section {
                     ForEach(sorted) { record in
                         Button {
                             editingRecord = record
@@ -6466,10 +6988,10 @@ struct PeriodView: View {
                         }
                     }
                 }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
             }
         }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
         .creamPage(title: "姨媽來了")
         .task {
             await PeriodHealthSync.requestAndSync(store: store)
@@ -6587,7 +7109,7 @@ struct PeriodCalendarView: View {
                     weekOffset = 0
                     selectedDay = today
                 } label: {
-                    Text("回到今天")
+                    Text("今天")
                         .font(.caption.bold())
                         .foregroundStyle(Theme.cream)
                         .padding(.horizontal, 12)
@@ -6671,9 +7193,6 @@ struct PeriodCalendarView: View {
                     Text("今天").font(.caption).foregroundStyle(Theme.pink)
                 }
                 Spacer()
-                Text(selectedStatus)
-                    .font(.caption)
-                    .foregroundStyle(Theme.pink)
             }
             .padding(.top, 2)
         }
@@ -6697,12 +7216,6 @@ struct PeriodCalendarView: View {
         .shadow(color: Theme.pink.opacity(0.35), radius: 12, x: 0, y: 6)
     }
 
-    private var selectedStatus: String {
-        let base = NoahDate.text(selectedDay)
-        if isPeriodDay(selectedDay) { return "\(base) 經期" }
-        if isPredictedDay(selectedDay) { return "\(base) 預計經期" }
-        return base
-    }
 }
 
 // MARK: - 姨媽來了與 Apple 健康經期雙向同步
