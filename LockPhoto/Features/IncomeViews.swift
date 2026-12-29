@@ -330,9 +330,9 @@ struct IncomeHomeView: View {
                 } label: {
                     HStack(spacing: 10) {
                         Image(systemName: identity.systemImage)
-                            .foregroundStyle(filterIdentity == identity ? Theme.cream : Theme.pink)
+                            .foregroundStyle(filterIdentity == identity ? Theme.buttonText : Theme.pink)
                             .frame(width: 34, height: 34)
-                            .background(filterIdentity == identity ? Theme.pink : Theme.cream)
+                            .background(filterIdentity == identity ? Theme.buttonFill : Theme.cream)
                             .clipShape(Circle())
                             .overlay { Circle().stroke(Theme.pink, lineWidth: 1.5) }
                         VStack(alignment: .leading, spacing: 2) {
@@ -379,10 +379,10 @@ struct IncomeHomeView: View {
         Button(action: action) {
             Text(title)
                 .font(.footnote.bold())
-                .foregroundStyle(selected ? Theme.cream : Theme.pink)
+                .foregroundStyle(selected ? Theme.buttonText : Theme.pink)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
-                .background(selected ? Theme.pink : Theme.cream)
+                .background(selected ? Theme.buttonFill : Theme.cream)
                 .clipShape(Capsule())
                 .overlay { Capsule().stroke(Theme.pink, lineWidth: 1.5) }
         }

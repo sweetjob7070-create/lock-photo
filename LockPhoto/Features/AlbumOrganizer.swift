@@ -1177,8 +1177,8 @@ struct AlbumFilterView: View {
                             Spacer()
                             Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                                 .font(.title3)
-                                .foregroundStyle(isSelected ? Theme.pink : Theme.cream)
-                                .background(Circle().fill(isSelected ? Theme.cream : Theme.pink.opacity(0.35)))
+                                .foregroundStyle(isSelected ? Theme.buttonFill : Theme.cream)
+                                .background(Circle().fill(isSelected ? Theme.buttonText : Theme.pink.opacity(0.35)))
                         }
                         Spacer()
                     }

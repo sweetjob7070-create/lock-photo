@@ -175,6 +175,28 @@ struct HomeCardInstance: Codable, Equatable, Identifiable {
     var id: UUID = UUID()
     var feature: HomeFeature
     var layout: HomeCardLayout
+    /// 自訂空位:占一格不顯示卡,讓卡片位置可自由留空。
+    var isSpacer: Bool = false
+
+    init(id: UUID = UUID(), feature: HomeFeature,
+         layout: HomeCardLayout, isSpacer: Bool = false) {
+        self.id = id
+        self.feature = feature
+        self.layout = layout
+        self.isSpacer = isSpacer
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        feature = try container.decodeIfPresent(
+            HomeFeature.self, forKey: .feature) ?? .habit
+        layout = try container.decodeIfPresent(
+            HomeCardLayout.self, forKey: .layout)
+            ?? HomeCardLayout(size: .small, style: .white)
+        isSpacer = try container.decodeIfPresent(
+            Bool.self, forKey: .isSpacer) ?? false
+    }
 }
 
 // MARK: 設定 model
@@ -288,7 +310,7 @@ struct HomeConfig: Codable, Equatable {
                 return card
             }.prefix(300))
         hiddenFeatures = Set(HomeFeature.allCases.filter { f in
-            f.canHide && !(cards ?? []).contains { $0.feature == f }
+            f.canHide && !(cards ?? []).contains { $0.feature == f && !$0.isSpacer }
         })
     }
 }
@@ -380,6 +402,12 @@ final class HomeConfigStore: ObservableObject {
         config.cards = (config.cards ?? []) + [HomeCardInstance(feature: feature, layout: layout)]
         config.hiddenFeatures.remove(feature)
     }
+    func addSpacer() {
+        config.cards = (config.cards ?? []) + [HomeCardInstance(
+            feature: .habit,
+            layout: HomeCardLayout(size: .small, style: .white),
+            isSpacer: true)]
+    }
     func removeCard(id: UUID) {
         config.cards?.removeAll { $0.id == id }
         syncHidden()
@@ -397,7 +425,7 @@ final class HomeConfigStore: ObservableObject {
     }
     private func syncHidden() {
         config.hiddenFeatures = Set(HomeFeature.allCases.filter { f in
-            f.canHide && !cards.contains { $0.feature == f }
+            f.canHide && !cards.contains { $0.feature == f && !$0.isSpacer }
         })
     }
 

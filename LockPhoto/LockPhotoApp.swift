@@ -1,9 +1,13 @@
 import SwiftUI
+import UIKit
 
 @main
 struct NoahArkApp: App {
     init() {
         CarrierNotificationDelegate.install()
+        // 捲動灰線不要貼著右邊字:全 App 隱藏捲動指示器
+        UIScrollView.appearance().showsVerticalScrollIndicator = false
+        UIScrollView.appearance().showsHorizontalScrollIndicator = false
     }
     var body: some Scene {
         WindowGroup {

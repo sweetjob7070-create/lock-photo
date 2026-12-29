@@ -507,8 +507,7 @@ struct HabitView: View {
                 .foregroundStyle(Theme.pink)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .pinkBorderBox()
+        .padding(.horizontal, 4)
     }
 
     private var weekProgressSection: some View {
@@ -530,8 +529,7 @@ struct HabitView: View {
                 .font(.footnote)
                 .foregroundStyle(Theme.pink.opacity(0.75))
         }
-        .padding(16)
-        .pinkBorderBox()
+        .padding(.horizontal, 4)
     }
 
     private func weekProgressMessage(done: Int, target: Int) -> String {
@@ -747,8 +745,7 @@ struct HabitHeatmapView: View {
                     .foregroundStyle(Theme.pink.opacity(0.75))
             }
         }
-        .padding(16)
-        .pinkBorderBox()
+        .padding(.horizontal, 4)
     }
 
     private static func startOfMonth(_ date: Date) -> Date {
@@ -968,9 +965,9 @@ struct HabitEditorView: View {
                     } label: {
                         Image(systemName: icon)
                             .font(.title3)
-                            .foregroundStyle(systemImage == icon ? Theme.cream : Theme.pink)
+                            .foregroundStyle(systemImage == icon ? Theme.buttonText : Theme.pink)
                             .frame(width: 40, height: 40)
-                            .background(systemImage == icon ? Theme.pink : Theme.cream)
+                            .background(systemImage == icon ? Theme.buttonFill : Theme.cream)
                             .clipShape(Circle())
                             .overlay(Circle().stroke(Theme.pink, lineWidth: 1.5))
                     }
@@ -1012,10 +1009,10 @@ struct HabitEditorView: View {
                             Text(choice.name)
                                 .font(.subheadline.bold())
                                 .foregroundStyle(selectedWeekdays.contains(choice.weekday)
-                                                 ? Theme.cream : Theme.pink)
+                                                 ? Theme.buttonText : Theme.pink)
                                 .frame(width: 38, height: 38)
                                 .background(selectedWeekdays.contains(choice.weekday)
-                                            ? Theme.pink : Theme.cream)
+                                            ? Theme.buttonFill : Theme.cream)
                                 .clipShape(Circle())
                                 .overlay(Circle().stroke(Theme.pink, lineWidth: 1.5))
                         }
@@ -1185,8 +1182,7 @@ struct HomeHabitCardView: View {
                 .font(.footnote.bold())
                 .foregroundStyle(Theme.pink.opacity(0.5))
         }
-        .padding(16)
-        .pinkBorderBox()
+        .padding(.horizontal, 4)
     }
 
     private var subtitle: String {

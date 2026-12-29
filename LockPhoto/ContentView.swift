@@ -65,7 +65,7 @@ enum Theme {
     }
 }
 
-// 全 App 日期格式：「2026.12.20 Dec 20」（不加尾巴年份、年份不加千分位）
+// 全 App 日期格式：「2026.12.29」（使用者定案,不要英文尾巴）
 enum NoahDate {
     static let monthShort = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
                              "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -77,7 +77,7 @@ enum NoahDate {
         let year = calendar.component(.year, from: date)
         let month = calendar.component(.month, from: date)
         let day = calendar.component(.day, from: date)
-        return String(format: "%04d.%02d.%02d %@ %d", year, month, day, monthShort[month - 1], day)
+        return String(format: "%04d.%02d.%02d", year, month, day)
     }
 
     static func textWithTime(_ date: Date, seconds: Bool = false) -> String {
@@ -86,9 +86,9 @@ enum NoahDate {
         return "\(text(date)) \(formatter.string(from: date))"
     }
 
-    // 「12 December 2026」「01 January 2027」
+    // 月份標題也用同格式:「2026.12」
     static func monthTitle(year: Int, month: Int) -> String {
-        String(format: "%02d %@ %04d", month, monthFull[month - 1], year)
+        String(format: "%04d.%02d", year, month)
     }
 }
 
@@ -148,7 +148,7 @@ struct GlassTopBarOverlay: View {
         GeometryReader { geo in
             VStack(spacing: 0) {
                 GlassBarBackground()
-                    .frame(height: geo.safeAreaInsets.top)
+                    .frame(height: geo.safeAreaInsets.top + 54)
                 Spacer(minLength: 0)
             }
         }
@@ -216,89 +216,94 @@ enum NoahFloatingCalendar {
 }
 
 
-/// 無限上下滑日曆 (像 Apple 行事曆):月份一格一格往下排,
-/// 往上滑看之後的月份、往下滑看之前的月份,不用按箭頭切月。
-/// 以 anchorDay 的月份為中心,前後各 100 年 (1200 個月) 用
-/// LazyVStack 只畫看得到的部分,實用上滑不到底。
-/// resetToken 改變時捲回 anchorDay 的月份 (「今天」按鈕用)。
+/// 浮動日曆 (全 App 共用,使用者定案):浮起來的卡片樣式,
+/// 只顯示 3 週,無限上下滑看前後週 (像 Apple 行事曆)。
+/// anchorDay 那一週在中間排;resetToken 改變捲回 anchor 週。
 struct NoahInfiniteCalendar<DayContent: View>: View {
     let anchorDay: Date
     var resetToken: Int = 0
-    var height: CGFloat = 360
+    var height: CGFloat = 122
     var weekdayLabels: [String] = ["一", "二", "三", "四", "五", "六", "日"]
     @ViewBuilder let dayContent: (Date) -> DayContent
 
-    @State private var scrolledMonth: Int? = 0
+    @State private var scrolledWeek: Int? = 0
 
-    private var anchorMonth: Date {
+    private var anchorMonday: Date { NoahFloatingCalendar.monday(of: anchorDay) }
+
+    private func monday(offset: Int) -> Date {
+        Calendar.current.date(byAdding: .day, value: offset * 7,
+                              to: anchorMonday) ?? anchorMonday
+    }
+
+    private var visibleMonthTitle: String {
         let calendar = Calendar.current
-        return calendar.date(
-            from: calendar.dateComponents([.year, .month], from: anchorDay))
-            ?? anchorDay
+        // 以中間排那週的週四定月份 (跨月週歸多數天那個月)
+        let thursday = calendar.date(
+            byAdding: .day, value: 3,
+            to: monday(offset: scrolledWeek ?? 0)) ?? anchorDay
+        return NoahDate.monthTitle(
+            year: calendar.component(.year, from: thursday),
+            month: calendar.component(.month, from: thursday))
     }
 
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 4) {
+            HStack(spacing: 0) {
+                Text(visibleMonthTitle)
+                    .font(.caption.bold().monospacedDigit())
+                    .foregroundStyle(Theme.pink)
+                Spacer()
+            }
             HStack(spacing: 0) {
                 ForEach(weekdayLabels, id: \.self) { label in
                     Text(label)
                         .font(.caption2.bold())
-                        .foregroundStyle(Theme.pink)
+                        .foregroundStyle(Theme.muted)
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                         .frame(maxWidth: .infinity)
                 }
             }
             ScrollView(.vertical, showsIndicators: false) {
-                LazyVStack(spacing: 18) {
-                    ForEach(-1200...1200, id: \.self) { offset in
-                        monthView(offset: offset)
+                LazyVStack(spacing: 4) {
+                    ForEach(-2600...2600, id: \.self) { offset in
+                        weekRow(offset: offset)
                             .id(offset)
                     }
                 }
                 .scrollTargetLayout()
-                .padding(.vertical, 4)
             }
-            .scrollPosition(id: $scrolledMonth, anchor: .top)
-            .frame(height: height)
+            .scrollPosition(id: $scrolledWeek, anchor: .center)
+            .scrollTargetBehavior(.viewAligned)
+            .frame(height: 122)
             .onChange(of: resetToken) { _, _ in
                 withAnimation(.easeInOut(duration: 0.25)) {
-                    scrolledMonth = 0
+                    scrolledWeek = 0
                 }
             }
         }
+        .padding(10)
+        .background(Theme.card)
+        .clipShape(RoundedRectangle(cornerRadius: 20))
+        .overlay {
+            RoundedRectangle(cornerRadius: 20)
+                .stroke(Theme.soft, lineWidth: 1)
+        }
+        .shadow(color: .black.opacity(0.18), radius: 10, x: 0, y: 4)
     }
 
-    private func monthView(offset: Int) -> some View {
+    private func weekRow(offset: Int) -> some View {
         let calendar = Calendar.current
-        let month = calendar.date(byAdding: .month, value: offset,
-                                  to: anchorMonth) ?? anchorMonth
-        let year = calendar.component(.year, from: month)
-        let monthNumber = calendar.component(.month, from: month)
-        let dayCount = calendar.range(of: .day, in: .month,
-                                      for: month)?.count ?? 30
-        let firstWeekday = calendar.component(.weekday, from: month)
-        let leadingBlanks = (firstWeekday + 5) % 7 // 週一為第一天
-
-        return VStack(alignment: .leading, spacing: 6) {
-            Text(NoahDate.monthTitle(year: year, month: monthNumber))
-                .font(.subheadline.bold())
-                .foregroundStyle(Theme.pink)
-            LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible()), count: 7),
-                spacing: 3
-            ) {
-                ForEach(0..<leadingBlanks, id: \.self) { _ in
-                    Color.clear.frame(height: 34)
-                }
-                ForEach(1...dayCount, id: \.self) { dayNumber in
-                    let day = calendar.date(
-                        from: DateComponents(year: year, month: monthNumber,
-                                             day: dayNumber)) ?? month
-                    dayContent(day)
-                }
+        let monday = monday(offset: offset)
+        return HStack(spacing: 2) {
+            ForEach(0..<7, id: \.self) { index in
+                let day = calendar.date(byAdding: .day, value: index,
+                                        to: monday) ?? monday
+                dayContent(day)
+                    .frame(maxWidth: .infinity)
             }
         }
+        .frame(height: 38)
     }
 }
 
@@ -328,7 +333,7 @@ struct MonthYearPickerSheet: View {
                 .pickerStyle(.wheel)
                 Picker("月 Month", selection: $pickedMonth) {
                     ForEach(Array(1...12), id: \.self) { month in
-                        Text(NoahDate.monthFull[month - 1]).tag(month)
+                        Text("\(month)月").tag(month)
                     }
                 }
                 .pickerStyle(.wheel)
@@ -659,6 +664,23 @@ struct ContentView: View {
         }
         .tint(Theme.pink)
         .background(Theme.cream.ignoresSafeArea())
+        // 頁面左右滑切換快捷列頁面:水平位移夠大且明顯大於垂直
+        // 才切,不擋上下滑與按鈕;從螢幕邊緣起滑不切 (保留返回手勢)。
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 40)
+                .onEnded { value in
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    guard abs(dx) > 90, abs(dx) > abs(dy) * 2,
+                          value.startLocation.x > 40 else { return }
+                    let tags = shortcutItems.map(\.tag)
+                    guard let index = tags.firstIndex(of: selectedTab)
+                    else { return }
+                    let next = dx < 0 ? index + 1 : index - 1
+                    guard tags.indices.contains(next) else { return }
+                    goToTab(tags[next])
+                }
+        )
         .background(
             TabBarLongPressInstaller { index in
                 guard shortcutItems.indices.contains(index) else { return }
@@ -766,6 +788,13 @@ struct ContentView: View {
                                         .padding(.horizontal, 14).padding(.vertical, 12)
                                         .background(Capsule().fill(Theme.soft.opacity(0.6)))
                                 }.buttonStyle(.plain)
+                                Button { homeConfig.addSpacer() } label: {
+                                    Label("空位", systemImage: "square.dashed")
+                                        .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                                        .font(.subheadline.bold()).foregroundStyle(Theme.pink)
+                                        .padding(.horizontal, 14).padding(.vertical, 12)
+                                        .background(Capsule().fill(Theme.soft.opacity(0.6)))
+                                }.buttonStyle(.plain)
                                 NavigationLink { HomeEditView() } label: {
                                     Label("設定", systemImage: "slider.horizontal.3")
                                         .lineLimit(1).fixedSize(horizontal: true, vertical: false)
@@ -836,6 +865,47 @@ struct ContentView: View {
     @ViewBuilder
     private func homeCardCell(_ card: HomeCardInstance, unit: CGFloat) -> some View {
         let width = max(1, card.layout.size.widthUnits == 2 ? unit * 2 + 12 : unit)
+        if card.isSpacer {
+            // 自訂空位:平常完全透明占格,編輯時顯示虛線框可拖可刪
+            let spacer = Color.clear
+                .frame(width: width, height: 96)
+                .overlay {
+                    if editingHome {
+                        RoundedRectangle(cornerRadius: 16)
+                            .stroke(Theme.muted,
+                                    style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+                        Text("空位")
+                            .font(.caption.bold())
+                            .foregroundStyle(Theme.muted)
+                    }
+                }
+                .overlay(alignment: .topLeading) {
+                    if editingHome {
+                        Button {
+                            withAnimation { homeConfig.removeCard(id: card.id) }
+                        } label: {
+                            Image(systemName: "minus.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(Theme.onPink, Theme.nosePink)
+                                .background(Circle().fill(Theme.cream))
+                        }
+                        .buttonStyle(.plain)
+                        .offset(x: -7, y: -7)
+                        .accessibilityLabel("移除空位")
+                    }
+                }
+            if editingHome {
+                return AnyView(spacer.contentShape(Rectangle())
+                    .onDrag {
+                        draggingCardID = card.id
+                        return NSItemProvider(object: card.id.uuidString as NSString)
+                    }
+                    .onDrop(of: [.text], delegate: HomeCardDropDelegate(
+                        targetID: card.id, store: homeConfig,
+                        dragging: $draggingCardID)))
+            }
+            return AnyView(spacer)
+        }
         let view = HomeFeatureCardView(feature: card.feature, layout: card.layout)
             .frame(width: width)
             .overlay(alignment: .topLeading) {
@@ -856,19 +926,19 @@ struct ContentView: View {
             .modifier(JiggleModifier(active: editingHome,
                                      phase: Double(card.id.uuidString.count)))
         if editingHome {
-            view.contentShape(Rectangle())
+            return AnyView(view.contentShape(Rectangle())
                 .onTapGesture { stylingCard = card }
                 .onDrag {
                     draggingCardID = card.id
                     return NSItemProvider(object: card.id.uuidString as NSString)
                 }
                 .onDrop(of: [.text], delegate: HomeCardDropDelegate(
-                    targetID: card.id, store: homeConfig, dragging: $draggingCardID))
+                    targetID: card.id, store: homeConfig, dragging: $draggingCardID)))
         } else if card.feature == .carrier && card.layout.size == .xlarge {
-            view
+            return AnyView(view)
         } else {
-            NavigationLink { destination(for: card.feature) } label: { view }
-                .buttonStyle(.plain)
+            return AnyView(NavigationLink { destination(for: card.feature) } label: { view }
+                .buttonStyle(.plain))
         }
     }
 
@@ -2138,10 +2208,10 @@ struct NotesView: View {
                 } label: {
                     Text(item.rawValue)
                         .font(.footnote.bold())
-                        .foregroundStyle(tab == item ? Theme.cream : Theme.pink)
+                        .foregroundStyle(tab == item ? Theme.buttonText : Theme.pink)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
-                        .background(tab == item ? Theme.pink : Theme.cream)
+                        .background(tab == item ? Theme.buttonFill : Theme.cream)
                         .clipShape(Capsule())
                         .overlay {
                             Capsule().stroke(Theme.pink, lineWidth: 1.5)
@@ -2161,7 +2231,8 @@ struct NotesView: View {
                     .font(.subheadline.bold())
                     .foregroundStyle(Theme.pink)
             }
-            .listRowBackground(Theme.cream)
+            .listRowBackground(Theme.card)
+            .listRowSeparator(.hidden)
 
             ForEach(store.notes) { note in
                 NavigationLink {
@@ -2179,7 +2250,8 @@ struct NotesView: View {
                         }
                     }
                 }
-                .listRowBackground(Theme.cream)
+                .listRowBackground(Theme.card)
+                .listRowSeparator(.hidden)
             }
             .onDelete { offsets in
                 store.notes.remove(atOffsets: offsets)
@@ -2232,7 +2304,8 @@ struct NotesView: View {
                             }
                             .buttonStyle(.plain)
                         }
-                        .listRowBackground(Theme.cream)
+                        .listRowBackground(Theme.card)
+                        .listRowSeparator(.hidden)
                     }
                     .onDelete { offsets in
                         let targets = offsets.map { eventKit.reminders[$0] }
@@ -3283,7 +3356,8 @@ struct VaultView: View {
                         }
                     }
                 }
-                .listRowBackground(Theme.cream)
+                .listRowBackground(Theme.card)
+                .listRowSeparator(.hidden)
             }
             .onDelete { offsets in
                 store.notes.remove(atOffsets: offsets)
@@ -3367,7 +3441,8 @@ struct EventsCalendarView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .buttonStyle(.plain)
-                        .listRowBackground(Theme.cream)
+                        .listRowBackground(Theme.card)
+                        .listRowSeparator(.hidden)
                     }
                     .onDelete { offsets in
                         let targets = offsets.map { selectedDayEvents[$0] }
@@ -3421,7 +3496,7 @@ struct EventsCalendarView: View {
 
             NoahInfiniteCalendar(anchorDay: today,
                                  resetToken: calendarResetToken,
-                                 height: 340) { day in
+                                 height: 122) { day in
                 let isToday = calendar.isDate(day, inSameDayAs: today)
                 let isSelected = calendar.isDate(day, inSameDayAs: selectedDay)
                 let hasEvent = eventKit.events.contains {
@@ -3433,14 +3508,14 @@ struct EventsCalendarView: View {
                     VStack(spacing: 2) {
                         Text("\(calendar.component(.day, from: day))")
                             .font(.subheadline)
-                            .foregroundStyle(isToday ? Theme.cream : Theme.pink)
+                            .foregroundStyle(isToday ? Theme.buttonText : Theme.pink)
                         Circle()
-                            .fill(hasEvent ? (isToday ? Theme.cream : Theme.pink) : Color.clear)
+                            .fill(hasEvent ? (isToday ? Theme.buttonText : Theme.pink) : Color.clear)
                             .frame(width: 5, height: 5)
                     }
                     .frame(maxWidth: .infinity)
                     .frame(height: 34)
-                    .background(isToday ? Theme.pink : Theme.cream)
+                    .background(isToday ? Theme.buttonFill : Theme.cream)
                     .clipShape(Circle())
                     .overlay {
                         if isSelected && !isToday {
@@ -3451,14 +3526,6 @@ struct EventsCalendarView: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(12)
-        .background(Theme.cream)
-        .clipShape(RoundedRectangle(cornerRadius: 20))
-        .overlay {
-            RoundedRectangle(cornerRadius: 20)
-                .stroke(Theme.pink, lineWidth: 1.5)
-        }
-        .shadow(color: Theme.pink.opacity(0.35), radius: 12, x: 0, y: 6)
         .padding(.horizontal)
     }
 }
@@ -3633,7 +3700,7 @@ struct BilingualDateTimeSheet: View {
                                 ?? displayedMonth
                             calendarResetToken += 1
                         }), values: Array(1...12)) {
-                        NoahDate.monthFull[$0 - 1]
+                        "\($0)月"
                     }
                     wheel(title: "年 Year", selection: Binding(
                         get: { year },
@@ -3655,7 +3722,7 @@ struct BilingualDateTimeSheet: View {
                 NoahInfiniteCalendar(
                     anchorDay: displayedMonth,
                     resetToken: calendarResetToken,
-                    height: 320,
+                    height: 122,
                     weekdayLabels: ["Mon", "Tue", "Wed", "Thu",
                                     "Fri", "Sat", "Sun"]) { day in
                     let isPicked = calendar.isDate(day, inSameDayAs: pickedDay)
@@ -3665,10 +3732,10 @@ struct BilingualDateTimeSheet: View {
                     } label: {
                         Text("\(calendar.component(.day, from: day))")
                             .font(.subheadline)
-                            .foregroundStyle(isPicked ? Theme.cream : Theme.pink)
+                            .foregroundStyle(isPicked ? Theme.buttonText : Theme.pink)
                             .frame(maxWidth: .infinity)
-                            .frame(height: 40)
-                            .background(isPicked ? Theme.pink : Theme.cream)
+                            .frame(height: 36)
+                            .background(isPicked ? Theme.buttonFill : Theme.cream)
                             .clipShape(Circle())
                             .overlay {
                                 if isToday && !isPicked {
@@ -4681,10 +4748,10 @@ struct DiaryBookView: View {
         Button(action: action) {
             Text(title)
                 .font(.subheadline.bold())
-                .foregroundStyle(isSelected ? Theme.cream : Theme.pink)
+                .foregroundStyle(isSelected ? Theme.buttonText : Theme.pink)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 10)
-                .background(isSelected ? Theme.pink : Theme.cream)
+                .background(isSelected ? Theme.buttonFill : Theme.cream)
                 .clipShape(Capsule())
                 .overlay {
                     Capsule().stroke(Theme.pink, lineWidth: 1.5)
@@ -4699,88 +4766,41 @@ struct DiaryCalendarView: View {
     @Binding var selectedDay: Date
     let onPickDay: () -> Void
 
-    private var months: [Date] {
-        let calendar = Calendar.current
-        var result: [Date] = []
-        var month = book.start
-        while month < book.end {
-            result.append(month)
-            month = calendar.date(byAdding: .month, value: 1, to: month) ?? book.end
-        }
-        return result
-    }
-
     var body: some View {
-        ScrollView {
-            VStack(spacing: 28) {
-                ForEach(months, id: \.self) { month in
-                    monthView(month)
-                }
-            }
-            .padding(.vertical, 8)
-        }
-    }
-
-    private func monthView(_ month: Date) -> some View {
         let calendar = Calendar.current
-        let year = calendar.component(.year, from: month)
-        let monthNumber = calendar.component(.month, from: month)
-        let dayCount = calendar.range(of: .day, in: .month, for: month)?.count ?? 30
-        let firstWeekday = calendar.component(.weekday, from: month) - 1
         let today = calendar.startOfDay(for: Date())
-
-        return VStack(spacing: 10) {
-            Text(NoahDate.monthTitle(year: year, month: monthNumber))
-                .font(.subheadline.bold())
-                .foregroundStyle(Theme.pink)
-
-            HStack(spacing: 0) {
-                ForEach(["日", "一", "二", "三", "四", "五", "六"], id: \.self) { weekday in
-                    Text(weekday)
-                        .font(.caption2)
-                        .foregroundStyle(Theme.pink)
-                        .frame(maxWidth: .infinity)
+        NoahInfiniteCalendar(anchorDay: selectedDay) { day in
+            let isFuture = day > today
+            let hasContent = store.entry(for: day).map {
+                !$0.body.isEmpty || !$0.imageFiles.isEmpty
+            } ?? false
+            let isToday = calendar.isDate(day, inSameDayAs: today)
+            let isSelected = calendar.isDate(day, inSameDayAs: selectedDay)
+            Button {
+                selectedDay = day
+                onPickDay()
+            } label: {
+                VStack(spacing: 2) {
+                    Text("\(calendar.component(.day, from: day))")
+                        .font(.subheadline)
+                        .foregroundStyle(isToday ? Theme.buttonText : Theme.pink)
+                    Circle()
+                        .fill(hasContent ? (isToday ? Theme.buttonText : Theme.pink) : Color.clear)
+                        .frame(width: 5, height: 5)
                 }
-            }
-
-            LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible()), count: 7),
-                spacing: 8
-            ) {
-                ForEach(0..<firstWeekday, id: \.self) { _ in
-                    Color.clear.frame(height: 40)
-                }
-                ForEach(1...dayCount, id: \.self) { dayNumber in
-                    let day = calendar.date(
-                        from: DateComponents(year: year, month: monthNumber, day: dayNumber)
-                    ) ?? month
-                    let isFuture = day > today
-                    let hasContent = store.entry(for: day).map {
-                        !$0.body.isEmpty || !$0.imageFiles.isEmpty
-                    } ?? false
-                    let isToday = calendar.isDate(day, inSameDayAs: today)
-
-                    Button {
-                        selectedDay = day
-                        onPickDay()
-                    } label: {
-                        VStack(spacing: 2) {
-                            Text("\(dayNumber)")
-                                .font(.subheadline)
-                                .foregroundStyle(isToday ? Theme.cream : Theme.pink)
-                            Circle()
-                                .fill(hasContent ? (isToday ? Theme.cream : Theme.pink) : Color.clear)
-                                .frame(width: 5, height: 5)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 40)
-                        .background(isToday ? Theme.pink : Theme.cream)
-                        .clipShape(Circle())
-                        .opacity(isFuture ? 0.35 : 1)
+                .frame(maxWidth: .infinity)
+                .frame(height: 36)
+                .background(isToday ? Theme.buttonFill : Theme.cream)
+                .clipShape(Circle())
+                .overlay {
+                    if isSelected && !isToday {
+                        Circle().stroke(Theme.pink, lineWidth: 2)
                     }
-                    .disabled(isFuture)
                 }
+                .opacity(isFuture ? 0.35 : 1)
             }
+            .buttonStyle(.plain)
+            .disabled(isFuture)
         }
     }
 }
@@ -6186,7 +6206,7 @@ struct ExpenseView: View {
             }
             NoahInfiniteCalendar(anchorDay: today,
                                  resetToken: calendarResetToken,
-                                 height: 300) { day in
+                                 height: 122) { day in
                 let isToday = calendar.isDate(day, inSameDayAs: today)
                 let isSelected = selectedDay.map {
                     calendar.isDate(day, inSameDayAs: $0)
@@ -6200,7 +6220,7 @@ struct ExpenseView: View {
                     VStack(spacing: 2) {
                         Text("\(calendar.component(.day, from: day))")
                             .font(.subheadline)
-                            .foregroundStyle(isToday ? Theme.cream : Theme.pink)
+                            .foregroundStyle(isToday ? Theme.buttonText : Theme.pink)
                         HStack(spacing: 2) {
                             if dayItems.contains(where: { !$0.isIncome }) {
                                 Circle().fill(isToday ? Theme.cream : Theme.nosePink)
@@ -6219,7 +6239,7 @@ struct ExpenseView: View {
                     }
                     .frame(maxWidth: .infinity)
                     .frame(height: 34)
-                    .background(isToday ? Theme.pink : Theme.cream)
+                    .background(isToday ? Theme.buttonFill : Theme.cream)
                     .clipShape(Circle())
                     .overlay {
                         if isSelected && !isToday {
@@ -6235,13 +6255,6 @@ struct ExpenseView: View {
                     .foregroundStyle(Theme.muted)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-        }
-        .padding(12)
-        .background(Theme.cream)
-        .clipShape(RoundedRectangle(cornerRadius: 20))
-        .overlay {
-            RoundedRectangle(cornerRadius: 20)
-                .stroke(Theme.pink, lineWidth: 1.5)
         }
         .padding(.horizontal)
         .padding(.top, 8)
@@ -6303,55 +6316,55 @@ struct ExpenseView: View {
     }
 
     var body: some View {
-        // 表頭固定在頂部,浮動日曆在表頭下方,記帳列表再下面捲動。
-        VStack(spacing: 0) {
+        // 整頁可上下滑:表頭、浮動日曆、列表都在同一個 List 裡。
+        List {
+            expenseHeader
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Theme.cream)
+                .listRowSeparator(.hidden)
             expenseCalendar
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Theme.cream)
+                .listRowSeparator(.hidden)
             if visibleItems.isEmpty {
-                VStack {
-                    Text(selectedDay == nil
-                         ? "還沒有紀錄，點右上角 + 新增一筆"
-                         : "這天沒有紀錄")
-                        .foregroundStyle(Theme.pink)
-                        .padding()
-                    Spacer()
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity,
-                       alignment: .topLeading)
+                Text(selectedDay == nil
+                     ? "還沒有紀錄，點右上角 + 新增一筆"
+                     : "這天沒有紀錄")
+                    .foregroundStyle(Theme.pink)
+                    .padding()
+                    .listRowBackground(Theme.cream)
+                    .listRowSeparator(.hidden)
             } else {
-                List {
-                    ForEach(visibleItems) { item in
-                        Button {
-                            editingItem = item
-                        } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(item.category + (item.note.isEmpty ? "" : " · \(item.note)"))
-                                        .font(.subheadline.bold())
-                                        .foregroundStyle(Theme.pink)
-                                    Text(NoahDate.textWithTime(item.date, seconds: true))
-                                        .font(.footnote)
-                                        .foregroundStyle(Theme.pink)
-                                }
-                                Spacer()
-                                Text("\(item.isIncome ? "+" : "-")\(formatAmount(item.amount))")
+                ForEach(visibleItems) { item in
+                    Button {
+                        editingItem = item
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(item.category + (item.note.isEmpty ? "" : " · \(item.note)"))
                                     .font(.subheadline.bold())
                                     .foregroundStyle(Theme.pink)
+                                Text(NoahDate.textWithTime(item.date, seconds: true))
+                                    .font(.footnote)
+                                    .foregroundStyle(Theme.pink)
                             }
+                            Spacer()
+                            Text("\(item.isIncome ? "+" : "-")\(formatAmount(item.amount))")
+                                .font(.subheadline.bold())
+                                .foregroundStyle(Theme.pink)
                         }
-                        .listRowBackground(Theme.cream)
                     }
-                    .onDelete { offsets in
-                        let ids = offsets.map { visibleItems[$0].id }
-                        store.items.removeAll { ids.contains($0.id) }
-                    }
+                    .buttonStyle(.plain)
+                    .listRowBackground(Theme.cream)
                 }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
+                .onDelete { offsets in
+                    let ids = offsets.map { visibleItems[$0].id }
+                    store.items.removeAll { ids.contains($0.id) }
+                }
             }
         }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            expenseHeader
-        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
         .creamPage(title: "天天記帳")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -6593,10 +6606,10 @@ struct ShoppingListView: View {
                     } label: {
                         Text(category)
                             .font(.footnote.bold())
-                            .foregroundStyle(selectedCategory == category ? Theme.cream : Theme.pink)
+                            .foregroundStyle(selectedCategory == category ? Theme.buttonText : Theme.pink)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 10)
-                            .background(selectedCategory == category ? Theme.pink : Theme.cream)
+                            .background(selectedCategory == category ? Theme.buttonFill : Theme.cream)
                             .clipShape(Capsule())
                             .overlay { Capsule().stroke(Theme.pink, lineWidth: 1.5) }
                     }
@@ -6639,10 +6652,10 @@ struct ShoppingListView: View {
                         } label: {
                             Text(option == "不重複" ? option : "每\(option)")
                                 .font(.footnote.bold())
-                                .foregroundStyle(selectedRepeat == option ? Theme.cream : Theme.pink)
+                                .foregroundStyle(selectedRepeat == option ? Theme.buttonText : Theme.pink)
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 8)
-                                .background(selectedRepeat == option ? Theme.pink : Theme.cream)
+                                .background(selectedRepeat == option ? Theme.buttonFill : Theme.cream)
                                 .clipShape(Capsule())
                                 .overlay { Capsule().stroke(Theme.pink, lineWidth: 1.5) }
                         }
@@ -6769,9 +6782,7 @@ struct ShoppingListView: View {
 
     private func repeatText(_ item: ShoppingItem) -> String {
         if let nextDueDate = item.nextDueDate {
-            let formatter = DateFormatter()
-            formatter.dateFormat = "M/d"
-            return "每\(item.repeatFrequency) · 下次 \(formatter.string(from: nextDueDate))"
+            return "每\(item.repeatFrequency) · 下次 \(NoahDate.text(nextDueDate))"
         }
         return "每\(item.repeatFrequency)"
     }
@@ -7666,7 +7677,8 @@ struct PeriodView: View {
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .listRowBackground(Theme.cream)
+                        .listRowBackground(Theme.card)
+                        .listRowSeparator(.hidden)
                     }
                     .onDelete { offsets in
                         let targets = offsets.map { sorted[$0] }
@@ -7807,7 +7819,7 @@ struct PeriodCalendarView: View {
 
             NoahInfiniteCalendar(anchorDay: today,
                                  resetToken: calendarResetToken,
-                                 height: 340) { day in
+                                 height: 122) { day in
                 let isToday = calendar.isDate(day, inSameDayAs: today)
                 let isSelected = calendar.isDate(day, inSameDayAs: selectedDay)
                 let period = isPeriodDay(day)
