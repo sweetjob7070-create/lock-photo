@@ -686,7 +686,7 @@ enum SubscriptionTextParser {
     private static func parseDetail(_ lines: [String]) -> SubscriptionItem? {
         var draft = Draft()
         for line in lines {
-            if isFooterLine(line) { break }
+            if isFooterLine(line) { continue }
             // 垃圾行整行跳過,連裡面的日期/到期字眼都不採信
             // (例如「若現在取消...將於...到期」不是已取消狀態)。
             if isJunkLine(line) { continue }
@@ -745,7 +745,7 @@ enum SubscriptionTextParser {
         }
 
         for line in lines {
-            if isFooterLine(line) { break }
+            if isFooterLine(line) { continue }
             if isJunkLine(line) { continue }
             if isSectionHeader(line) {
                 // 有效/已過期是分區標題:先收上一筆,之後的筆數套用該區狀態
@@ -801,9 +801,26 @@ enum SubscriptionTextParser {
 
     // MARK: 行分類
 
+    /// 網頁 innerText 可能把一張卡的名稱/方案/金額/日期黏成同一行,
+    /// 在金額與續訂/到期標記前後切開,還原成逐行格式再解析。
+    private static func splitEmbeddedMarkers(_ line: String) -> [String] {
+        var text = line
+        let breaks: [(String, String)] = [
+            (#"(續訂日期\s*:|到期日期\s*:|將於(?=\d))"#, "\n$1"),
+            (#"(\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日(?:到期)?)"#, "$1\n"),
+            (#"((?:NT\$|US\$|HK\$|\$)\s*[\d,]+(?:\.\d{1,2})?)"#, "\n$1\n"),
+        ]
+        for (pattern, template) in breaks {
+            text = text.replacingOccurrences(
+                of: pattern, with: template, options: .regularExpression)
+        }
+        return text.components(separatedBy: .newlines)
+    }
+
     private static func cleanedLines(_ chunk: String) -> [String] {
         // 網頁 innerText 的表格欄位以 Tab 分隔,一併切成行。
         chunk.components(separatedBy: .newlines)
+            .flatMap { splitEmbeddedMarkers($0) }
             .flatMap { $0.components(separatedBy: "\t") }
             .map { line in
                 var text = line.trimmingCharacters(in: .whitespaces)
@@ -1577,10 +1594,31 @@ private final class SubscriptionWebModel: NSObject, ObservableObject,
     }
 
     /// 只讀頁面顯示文字,不讀表單欄位、不讀密碼。
+    /// innerText 會把卡片欄位黏成一行,改收集葉節點文字逐行回傳
+    /// (含 shadow DOM),名稱/方案/金額/日期各自成行給解析器。
     func readPageText(completion: @escaping (String) -> Void) {
-        webView.evaluateJavaScript(
-            "document.body ? document.body.innerText : ''"
-        ) { result, _ in
+        let script = """
+        (function() {
+          var lines = [];
+          function walk(root) {
+            var els = root.querySelectorAll('*');
+            for (var i = 0; i < els.length; i++) {
+              var e = els[i];
+              if (e.shadowRoot) walk(e.shadowRoot);
+              if (e.children.length === 0) {
+                var t = (e.innerText || e.textContent || '').trim();
+                if (t) lines.push(t);
+              }
+            }
+          }
+          if (document.body) walk(document.body);
+          var leaf = lines.join('\\n');
+          var whole = document.body ? document.body.innerText : '';
+          var marker = /(續訂日期|將於\\d|到期)/;
+          return marker.test(leaf) ? leaf : whole;
+        })()
+        """
+        webView.evaluateJavaScript(script) { result, _ in
             let text = result as? String ?? ""
             DispatchQueue.main.async { completion(text) }
         }

@@ -107,14 +107,21 @@ struct PageTitle: View {
     }
 }
 
-/// 頂部玻璃條背景:iOS 26 用系統 glassEffect(跟下方快捷列同材質),
+/// 頂部玻璃條背景:iOS 26 用系統 glassEffect clear(透亮折射,跟下方快捷列一樣透),
 /// 較舊版本用 ultraThinMaterial 毛玻璃。
 struct GlassBarBackground: View {
     var body: some View {
         if #available(iOS 26.0, *) {
             Rectangle()
                 .fill(Color.clear)
-                .glassEffect(.regular, in: Rectangle())
+                .glassEffect(.clear, in: Rectangle())
+                .mask {
+                    LinearGradient(
+                        stops: [.init(color: .white, location: 0),
+                                .init(color: .white, location: 0.88),
+                                .init(color: .clear, location: 1)],
+                        startPoint: .top, endPoint: .bottom)
+                }
         } else {
             Rectangle()
                 .fill(.ultraThinMaterial)
@@ -174,8 +181,9 @@ enum NoahFloatingCalendar {
 
     static func gridDays(weekOffset: Int) -> [Date] {
         let calendar = Calendar.current
+        let safeOffset = min(max(weekOffset, -520), 520)
         let thisMonday = calendar.date(
-            byAdding: .day, value: weekOffset * 7,
+            byAdding: .day, value: safeOffset * 7,
             to: monday(of: Date())) ?? Date()
         let firstDay = calendar.date(byAdding: .day, value: -7,
                                      to: thisMonday) ?? thisMonday
@@ -256,7 +264,7 @@ extension View {
     @ViewBuilder
     func glassScrollEdge() -> some View {
         if #available(iOS 26.0, *) {
-            self.scrollEdgeEffectStyle(.soft, for: .top)
+            self.scrollEdgeEffectStyle(.hard, for: .top)
         } else {
             self
         }
@@ -951,15 +959,15 @@ struct HomeFeatureCardView: View {
             .multilineTextAlignment(.center)
         } else if size == .medium {
             // 中卡拿掉「載具條碼」標題,只留圖片;去背背景填 App 底色。
-            // 圖片距卡邊框上下約 2mm (12pt)、左右約 3mm (18pt):
-            // 外層 padding 14,故上下往外擴 2、左右往內收 4
+            // 圖片距卡邊框上下左右約 1.5mm (9pt):
+            // 外層 padding 14,故四邊往外擴 5
             if let image = SharedStore.loadImage() {
                 Image(uiImage: image).resizable().scaledToFit()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Theme.cream)
                     .clipShape(RoundedRectangle(cornerRadius: 13))
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, -2)
+                    .padding(.horizontal, -5)
+                    .padding(.vertical, -5)
             } else {
                 Text("還沒設定圖片")
                     .font(.footnote).foregroundStyle(Theme.muted)
@@ -1047,7 +1055,7 @@ struct HomeFeatureCardView: View {
         } else if size == .xlarge {
             // 大卡:文字同一行放標題右邊靠右 (兩種狀態都顯示平均週期),
             // 下方有標題插畫縮小完整顯示 (scaledToFit 不裁切)
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
                 titleRow(trailing: periodLargeTrailing(info))
                 if let info {
                     Color.clear
@@ -1057,6 +1065,8 @@ struct HomeFeatureCardView: View {
                                 .resizable().scaledToFit()
                         }
                         .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .padding(.horizontal, -6)
+                        .padding(.vertical, -10)
                 }
             }
         }
@@ -6930,9 +6940,50 @@ final class PeriodStore: ObservableObject {
         if let data = UserDefaults.standard.data(forKey: key),
            let decoded = try? JSONDecoder().decode([PeriodRecord].self, from: data) {
             isLoading = true
-            records = decoded
+            records = Self.sanitized(decoded)
             isLoading = false
+            // 清理過的版本寫回,避免壞資料 (重疊/超長跨度/重複)
+            // 每次進姨媽頁都讓健康同步與日曆重算爆量而閃退。
+            if records.count != decoded.count { save() }
         }
+    }
+
+    /// 正規化紀錄:日期取當天零點、結束早於開始就丟結束日、
+    /// 跨度上限 45 天、重疊或相鄰合併成一段、排序。
+    static func sanitized(_ input: [PeriodRecord]) -> [PeriodRecord] {
+        let calendar = Calendar.current
+        var normalized: [PeriodRecord] = input.map { record in
+            let start = calendar.startOfDay(for: record.startDate)
+            var end = record.endDate.map { calendar.startOfDay(for: $0) }
+            if let e = end, e < start { end = nil }
+            if let e = end,
+               let capped = calendar.date(byAdding: .day, value: 44, to: start),
+               e > capped {
+                end = capped
+            }
+            return PeriodRecord(id: record.id, startDate: start, endDate: end)
+        }
+        normalized.sort { $0.startDate < $1.startDate }
+        var merged: [PeriodRecord] = []
+        for record in normalized {
+            let start = record.startDate
+            let end = record.endDate ?? record.startDate
+            if var last = merged.last {
+                let lastEnd = last.endDate ?? last.startDate
+                let dayAfter = calendar.date(byAdding: .day, value: 1,
+                                             to: lastEnd) ?? lastEnd
+                if start <= dayAfter {
+                    if end > lastEnd {
+                        last.endDate = calendar.isDate(end, inSameDayAs: last.startDate)
+                            ? nil : end
+                        merged[merged.count - 1] = last
+                    }
+                    continue
+                }
+            }
+            merged.append(record)
+        }
+        return merged
     }
 
     private func save() {
@@ -7182,9 +7233,9 @@ struct PeriodPhaseRingView: View {
             ZStack {
                 // 底盤降低不透明並 blur 柔邊,跟頁面底色融合不留硬圈
                 Circle().fill(Theme.soft.opacity(0.35))
-                    .blur(radius: 10)
+                    .blur(radius: 6)
                 // 模糊光暈層讓圓環邊緣化進底色,主層微透明再融一點
-                segments.blur(radius: 6).opacity(0.5)
+                segments.blur(radius: 3).opacity(0.5)
                 segments.opacity(0.9)
                 center
                 if let info {
@@ -7229,6 +7280,13 @@ struct PeriodPhaseRingView: View {
             acc += fraction
         }
         stops.append(.init(color: seam, location: 1))
+        // 色標位置強制 0...1 且遞增,避免異常平均週期讓漸層渲染閃退
+        var lastLocation = 0.0
+        stops = stops.map { stop in
+            let location = min(max(stop.location, lastLocation), 1)
+            lastLocation = location
+            return Gradient.Stop(color: stop.color, location: location)
+        }
         return Circle()
             .stroke(AngularGradient(stops: stops, center: .center),
                     style: StrokeStyle(lineWidth: lineWidth,
@@ -7715,12 +7773,23 @@ struct PeriodCalendarView: View {
 
 enum PeriodHealthSync {
     private static let healthStore = HKHealthStore()
+    private static let syncLock = NSLock()
+    private static var isSyncing = false
 
     static var menstrualType: HKCategoryType? {
         HKObjectType.categoryType(forIdentifier: .menstrualFlow)
     }
 
     static func requestAndSync(store: PeriodStore) async {
+        // 防重入:進頁 .task 與點日期可能同時觸發,並行合併/寫入
+        // 會互相 append 重複紀錄並爆量重算,是閃退主因之一。
+        syncLock.lock()
+        if isSyncing { syncLock.unlock(); return }
+        isSyncing = true
+        syncLock.unlock()
+        defer {
+            syncLock.lock(); isSyncing = false; syncLock.unlock()
+        }
         guard HKHealthStore.isHealthDataAvailable(), let type = menstrualType else { return }
         do {
             try await healthStore.requestAuthorization(toShare: [type], read: [type])
@@ -7770,16 +7839,26 @@ enum PeriodHealthSync {
                 groups.append((day, day))
             }
         }
+        // 與既有紀錄有重疊就跳過 (舊版只比開始日,開始日差一天就
+        // 重複 append 一段,越進頁紀錄越多);整批算完一次賦值,
+        // 不要逐筆 append 觸發存檔與畫面重算。
+        var updated = store.records
         for group in groups {
-            let exists = store.records.contains {
-                calendar.isDate($0.startDate, inSameDayAs: group.start)
+            let overlaps = updated.contains { record in
+                let start = calendar.startOfDay(for: record.startDate)
+                let end = calendar.startOfDay(for: record.endDate ?? record.startDate)
+                return group.start <= end && group.end >= start
             }
-            if !exists {
-                store.records.append(PeriodRecord(
+            if !overlaps {
+                updated.append(PeriodRecord(
                     startDate: group.start,
                     endDate: calendar.isDate(group.start, inSameDayAs: group.end) ? nil : group.end
                 ))
             }
+        }
+        let cleaned = PeriodStore.sanitized(updated)
+        if cleaned.count != store.records.count {
+            store.records = cleaned
         }
     }
 
@@ -7789,12 +7868,20 @@ enum PeriodHealthSync {
         let calendar = Calendar.current
         var samples: [HKCategorySample] = []
         let records = await MainActor.run { store.records }
+        var writtenDays = Set<Date>()
         for record in records {
             let start = calendar.startOfDay(for: record.startDate)
-            let end = calendar.startOfDay(for: record.endDate ?? record.startDate)
+            var end = calendar.startOfDay(for: record.endDate ?? record.startDate)
+            // 跨度上限 45 天:壞資料的超長跨度會讓 while 迴圈
+            // 產生海量 sample 卡死/閃退。
+            if let capped = calendar.date(byAdding: .day, value: 44, to: start),
+               end > capped {
+                end = capped
+            }
             var day = start
-            while day <= end {
-                if !existingHealthDays.contains(day) {
+            while day <= end && samples.count < 2000 {
+                if !existingHealthDays.contains(day) && !writtenDays.contains(day) {
+                    writtenDays.insert(day)
                     samples.append(HKCategorySample(
                         type: type,
                         value: HKCategoryValueMenstrualFlow.unspecified.rawValue,
