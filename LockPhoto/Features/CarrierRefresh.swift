@@ -308,8 +308,7 @@ struct CarrierRefreshSettingsView: View {
         .background(background.ignoresSafeArea())
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
+        .topGlassBar()
         .toolbar {
             ToolbarItem(placement: .principal) {
                 PageTitle(title: "載具卡刷新")

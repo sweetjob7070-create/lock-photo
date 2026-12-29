@@ -679,6 +679,7 @@ struct AccountSyncView: View {
         .background(background.ignoresSafeArea())
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
+        .topGlassBar()
         .toolbar {
             ToolbarItem(placement: .principal) { PageTitle(title: "帳號與同步") }
         }
@@ -898,6 +899,7 @@ struct ContactDeveloperView: View {
         .background(background.ignoresSafeArea())
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
+        .topGlassBar()
         .toolbar { ToolbarItem(placement: .principal) { PageTitle(title: "聯絡開發者") } }
         .tint(Theme.pink)
         .task { await load() }
@@ -975,6 +977,7 @@ struct LineRecordView: View {
         .background(background.ignoresSafeArea())
         .navigationTitle("")
         .navigationBarTitleDisplayMode(.inline)
+        .topGlassBar()
         .toolbar { ToolbarItem(placement: .principal) { PageTitle(title: "LINE 記錄") } }
         .tint(Theme.pink)
         .task { await checkBound() }

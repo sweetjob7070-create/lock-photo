@@ -107,6 +107,149 @@ struct PageTitle: View {
     }
 }
 
+/// 頂部玻璃條背景:iOS 26 用系統 glassEffect(跟下方快捷列同材質),
+/// 較舊版本用 ultraThinMaterial 毛玻璃。
+struct GlassBarBackground: View {
+    var body: some View {
+        if #available(iOS 26.0, *) {
+            Rectangle()
+                .fill(Color.clear)
+                .glassEffect(.regular, in: Rectangle())
+        } else {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .overlay(alignment: .bottom) {
+                    Rectangle()
+                        .fill(Theme.pink.opacity(0.15))
+                        .frame(height: 0.5)
+                }
+        }
+    }
+}
+
+/// 固定在畫面最上方的玻璃條:蓋住狀態列+標題列範圍,
+/// 內容捲到標題下方時透出模糊玻璃。標題/返回/右上按鈕在
+/// 系統 navigationBar 層,畫在這條玻璃上面,所以文字保持清晰。
+/// 不吃觸控,捲動與按鈕都不受影響。
+struct GlassTopBarOverlay: View {
+    var body: some View {
+        GeometryReader { geo in
+            VStack(spacing: 0) {
+                GlassBarBackground()
+                    .frame(height: geo.safeAreaInsets.top)
+                Spacer(minLength: 0)
+            }
+        }
+        .ignoresSafeArea(.container, edges: .top)
+        .allowsHitTesting(false)
+    }
+}
+
+enum NoahHaptics {
+    static func tap() {
+        let generator = UIImpactFeedbackGenerator(style: .medium)
+        generator.prepare()
+        generator.impactOccurred()
+    }
+}
+
+/// 浮動日曆(時光手帳/姨媽來了共用):今天這一週在第二排,共 5 排。
+enum NoahFloatingCalendar {
+    static func monday(of day: Date) -> Date {
+        let calendar = Calendar.current
+        let start = calendar.startOfDay(for: day)
+        let weekday = calendar.component(.weekday, from: start)
+        let offsetFromMonday = (weekday + 5) % 7
+        return calendar.date(byAdding: .day, value: -offsetFromMonday,
+                             to: start) ?? start
+    }
+
+    /// 讓指定日期落在第二排所需的 weekOffset(今天那週 = 0)。
+    static func weekOffset(toShow day: Date) -> Int {
+        let calendar = Calendar.current
+        let days = calendar.dateComponents(
+            [.day], from: monday(of: Date()), to: monday(of: day)).day ?? 0
+        return days / 7
+    }
+
+    static func gridDays(weekOffset: Int) -> [Date] {
+        let calendar = Calendar.current
+        let thisMonday = calendar.date(
+            byAdding: .day, value: weekOffset * 7,
+            to: monday(of: Date())) ?? Date()
+        let firstDay = calendar.date(byAdding: .day, value: -7,
+                                     to: thisMonday) ?? thisMonday
+        return (0..<35).compactMap {
+            calendar.date(byAdding: .day, value: $0, to: firstDay)
+        }
+    }
+
+    /// 跳到指定年月(該月 1 號),回傳新的 selectedDay 與 weekOffset。
+    static func jump(year: Int, month: Int) -> (day: Date, weekOffset: Int) {
+        let calendar = Calendar.current
+        let day = calendar.date(
+            from: DateComponents(year: year, month: month, day: 1)) ?? Date()
+        return (day, weekOffset(toShow: day))
+    }
+
+    /// 以月為單位移動 selectedDay,並算出對應 weekOffset。
+    static func shifted(_ day: Date, byMonths months: Int)
+        -> (day: Date, weekOffset: Int) {
+        let calendar = Calendar.current
+        let moved = calendar.date(byAdding: .month, value: months,
+                                  to: calendar.startOfDay(for: day)) ?? day
+        return (moved, weekOffset(toShow: moved))
+    }
+}
+
+/// 點日曆標題年月時跳出的年月滾輪選單。
+struct MonthYearPickerSheet: View {
+    let onPick: (Int, Int) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var pickedYear: Int
+    @State private var pickedMonth: Int
+
+    init(year: Int, month: Int, onPick: @escaping (Int, Int) -> Void) {
+        self.onPick = onPick
+        _pickedYear = State(initialValue: year)
+        _pickedMonth = State(initialValue: month)
+    }
+
+    var body: some View {
+        VStack(spacing: 16) {
+            PageTitle(title: "選擇年月")
+                .font(.headline)
+            HStack(spacing: 0) {
+                Picker("年 Year", selection: $pickedYear) {
+                    ForEach(Array(1900...2100), id: \.self) { year in
+                        Text(String(year)).tag(year)
+                    }
+                }
+                .pickerStyle(.wheel)
+                Picker("月 Month", selection: $pickedMonth) {
+                    ForEach(Array(1...12), id: \.self) { month in
+                        Text(NoahDate.monthFull[month - 1]).tag(month)
+                    }
+                }
+                .pickerStyle(.wheel)
+            }
+            .frame(height: 200)
+            Button {
+                onPick(pickedYear, pickedMonth)
+                dismiss()
+            } label: {
+                PinkButtonLabel(title: "確定", systemImage: "checkmark")
+            }
+            Button("取消") { dismiss() }
+                .font(.subheadline.bold())
+                .foregroundStyle(Theme.pink)
+        }
+        .padding()
+        .background(Theme.cream.ignoresSafeArea())
+        .presentationDetents([.medium])
+    }
+}
+
 extension View {
     /// 往上捲時上方玻璃透透效果:iOS 26 用系統 scroll edge,
     /// 較舊版本靠 creamPage 的 navigationBar 毛玻璃材質。
@@ -119,21 +262,23 @@ extension View {
         }
     }
 
-    @ViewBuilder
+    /// 上方透明玻璃(跟下方快捷列一樣透):系統 navigationBar 背景
+    /// 隱藏,改疊一條固定在頂部的玻璃 overlay。之前只靠
+    /// scrollEdgeEffectStyle + toolbarBackground 實測沒有效果:
+    /// 標題是自訂 principal item、頁面底色又是實色 cream,
+    /// 內容捲到標題下不會透。overlay 玻璃條保證透出模糊,
+    /// 且不吃觸控,標題/返回/右上按鈕仍在它上面清晰可按。
     func topGlassBar() -> some View {
-        if #available(iOS 26.0, *) {
-            // 跟下方快捷列一樣透:不墊實色/材質底,靠系統 scroll edge 玻璃
-            self.toolbarBackground(.hidden, for: .navigationBar)
-        } else {
-            self
-                .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
-                .toolbarBackground(.visible, for: .navigationBar)
-        }
+        self
+            .glassScrollEdge()
+            .toolbarBackground(.hidden, for: .navigationBar)
+            .overlay(alignment: .top) {
+                GlassTopBarOverlay()
+            }
     }
 
     func creamPage(title: String) -> some View {
         self
-            .glassScrollEdge()
             .background(Theme.cream.ignoresSafeArea())
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
@@ -556,6 +701,7 @@ struct ContentView: View {
             }
             .background(Theme.cream.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
+            .topGlassBar()
             .sheet(isPresented: $showingAddCard) {
                 AddHomeCardView { showingAddCard = false }
             }
@@ -804,15 +950,16 @@ struct HomeFeatureCardView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .multilineTextAlignment(.center)
         } else if size == .medium {
-            // 中卡拿掉「載具條碼」標題,只留圖片;去背背景填 App 底色,
-            // 圖片放大到距卡邊框約 1mm (外層 padding 14,往外擴 11)
+            // 中卡拿掉「載具條碼」標題,只留圖片;去背背景填 App 底色。
+            // 圖片距卡邊框上下約 2mm (12pt)、左右約 3mm (18pt):
+            // 外層 padding 14,故上下往外擴 2、左右往內收 4
             if let image = SharedStore.loadImage() {
                 Image(uiImage: image).resizable().scaledToFit()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Theme.cream)
                     .clipShape(RoundedRectangle(cornerRadius: 13))
-                    .padding(.horizontal, -11)
-                    .padding(.vertical, -11)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, -2)
             } else {
                 Text("還沒設定圖片")
                     .font(.footnote).foregroundStyle(Theme.muted)
@@ -899,7 +1046,7 @@ struct HomeFeatureCardView: View {
             }
         } else if size == .xlarge {
             // 大卡:文字同一行放標題右邊靠右 (兩種狀態都顯示平均週期),
-            // 下方有標題插畫
+            // 下方有標題插畫縮小完整顯示 (scaledToFit 不裁切)
             VStack(alignment: .leading, spacing: 6) {
                 titleRow(trailing: periodLargeTrailing(info))
                 if let info {
@@ -907,7 +1054,7 @@ struct HomeFeatureCardView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .overlay {
                             Image(info.phase.titledImageName)
-                                .resizable().scaledToFill()
+                                .resizable().scaledToFit()
                         }
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                 }
@@ -939,20 +1086,21 @@ struct HomeFeatureCardView: View {
         return [first, "目前\(info.phase.title)"]
     }
 
-    /// 大卡標題列右邊一行:非經期/濾泡前期=預計幾天後來+平均週期;
-    /// 經期/濾泡前期=還有幾天走 (0=預計今天走)+平均週期。
+    /// 大卡標題列右邊一行,格式如「預計4天後來，平均28.8天」
+    /// (全形逗號、平均一位小數);經期/濾泡前期改顯示還有幾天走。
     private func periodLargeTrailing(_ info: PeriodCycleInfo?) -> String? {
         guard homeConfig.showPeriodCardOnHome, let info else { return nil }
-        let avg = "平均週期 \(info.averageCycle) 天"
+        let avg = String(format: "平均%.1f天", locale: Locale(identifier: "en_US_POSIX"),
+                         info.averageCycleValue)
         if info.phase == .menstrual || info.phase == .follicularEarly {
             let left = 7 - info.cycleDay
-            let first = left > 0 ? "還有 \(left) 天走" : "預計今天走"
-            return "\(first) · \(avg)"
+            let first = left > 0 ? "還有\(left)天走" : "預計今天走"
+            return "\(first)，\(avg)"
         }
         let days = info.daysUntilNext
-        let first = days > 0 ? "預計 \(days) 天後來"
-            : (days == 0 ? "預計今天來" : "已晚 \(abs(days)) 天")
-        return "\(first) · \(avg)"
+        let first = days > 0 ? "預計\(days)天後來"
+            : (days == 0 ? "預計今天來" : "已晚\(abs(days))天")
+        return "\(first)，\(avg)"
     }
 
     static func hms(_ seconds: Int) -> String {
@@ -1813,11 +1961,9 @@ struct NotesView: View {
     @State private var editingMilestone: MilestoneItem?
 
     var body: some View {
-        VStack(spacing: 0) {
-            tabBar
-                .padding(.horizontal)
-                .padding(.vertical, 12)
-
+        // 分頁列固定在頂部玻璃條裡(safeAreaInset),列表內容
+        // 捲動時會透到分頁列和標題玻璃下方,不再被實色擋住。
+        Group {
             switch tab {
             case .mine:
                 myNotesList
@@ -1826,6 +1972,12 @@ struct NotesView: View {
             case .events:
                 eventsList
             }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            tabBar
+                .padding(.horizontal)
+                .padding(.vertical, 12)
+                .background { GlassBarBackground() }
         }
         .creamPage(title: "時光手帳")
         .toolbar {
@@ -3064,6 +3216,7 @@ struct EventsCalendarView: View {
 
     @State private var selectedDay: Date
     @State private var weekOffset = 0
+    @State private var showingMonthPicker = false
 
     init(eventKit: EventKitService, onEditEvent: @escaping (String) -> Void) {
         self.eventKit = eventKit
@@ -3074,18 +3227,35 @@ struct EventsCalendarView: View {
     }
 
     private var gridDays: [Date] {
-        let calendar = Calendar.current
-        // 浮動日曆：今天這一週永遠在第二排，第一排是上週
-        let today = calendar.startOfDay(for: Date())
-        let weekday = calendar.component(.weekday, from: today) // 1=週日
-        let offsetFromMonday = (weekday + 5) % 7
-        let thisMonday = calendar.date(
-            byAdding: .day, value: -offsetFromMonday + weekOffset * 7, to: today
-        ) ?? today
-        let firstDay = calendar.date(byAdding: .day, value: -7, to: thisMonday) ?? thisMonday
-        // 只列 5 排（例如 2026/12/18 時列到隔月 10 號那排為止）
-        return (0..<35).compactMap {
-            calendar.date(byAdding: .day, value: $0, to: firstDay)
+        NoahFloatingCalendar.gridDays(weekOffset: weekOffset)
+    }
+
+    // 上下箭頭移一週:selectedDay 跟著移,標題年月才會跟著格子走
+    // (之前只移 weekOffset,標題停在原月,看起來像箭頭失效)。
+    private func moveWeeks(_ delta: Int) {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            weekOffset += delta
+            selectedDay = Calendar.current.date(
+                byAdding: .day, value: delta * 7, to: selectedDay)
+                ?? selectedDay
+        }
+    }
+
+    // 垂直滑動切換月份:往上滑下個月、往下滑上個月。
+    private func moveMonths(_ delta: Int) {
+        let moved = NoahFloatingCalendar.shifted(selectedDay,
+                                                 byMonths: delta)
+        withAnimation(.easeInOut(duration: 0.2)) {
+            selectedDay = moved.day
+            weekOffset = moved.weekOffset
+        }
+    }
+
+    private func goToday() {
+        NoahHaptics.tap()
+        withAnimation(.easeInOut(duration: 0.2)) {
+            selectedDay = Calendar.current.startOfDay(for: Date())
+            weekOffset = 0
         }
     }
 
@@ -3166,17 +3336,49 @@ struct EventsCalendarView: View {
 
         return VStack(spacing: 6) {
             HStack {
-                Button { weekOffset -= 1 } label: {
-                    Image(systemName: "chevron.up").foregroundStyle(Theme.pink)
+                Button { moveWeeks(-1) } label: {
+                    Image(systemName: "chevron.up")
+                        .foregroundStyle(Theme.pink)
+                        .frame(width: 44, height: 32)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 Spacer()
-                Text(NoahDate.monthTitle(year: year, month: month))
-                    .font(.subheadline.bold())
-                    .foregroundStyle(Theme.pink)
-                Spacer()
-                Button { weekOffset += 1 } label: {
-                    Image(systemName: "chevron.down").foregroundStyle(Theme.pink)
+                // 點標題年月選月份(滾輪)
+                Button { showingMonthPicker = true } label: {
+                    HStack(spacing: 4) {
+                        Text(NoahDate.monthTitle(year: year, month: month))
+                            .font(.subheadline.bold())
+                            .foregroundStyle(Theme.pink)
+                        Image(systemName: "chevron.down")
+                            .font(.caption2.bold())
+                            .foregroundStyle(Theme.pink)
+                    }
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                Spacer()
+                Button { moveWeeks(1) } label: {
+                    Image(systemName: "chevron.down")
+                        .foregroundStyle(Theme.pink)
+                        .frame(width: 44, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+
+            HStack {
+                Spacer()
+                Button { goToday() } label: {
+                    Text("今天")
+                        .font(.caption.bold())
+                        .foregroundStyle(Theme.cream)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 5)
+                        .background(Theme.pink)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
             }
 
 
@@ -3224,21 +3426,43 @@ struct EventsCalendarView: View {
                         }
                         .opacity(inMonth ? 1 : 0.35)
                     }
+                    .buttonStyle(.plain)
                 }
             }
         }
         .padding(12)
         .background(Theme.cream)
-        .gesture(
-            DragGesture(minimumDistance: 24)
+        .contentShape(RoundedRectangle(cornerRadius: 20))
+        // 同時辨識:日期按鈕的點按不受影響,拖曳才切月。
+        // 垂直為主:往上滑下個月、往下滑上個月;
+        // 水平也支援:往左滑下個月、往右滑上個月。
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 30)
                 .onEnded { value in
-                    if value.translation.height < -24 {
-                        weekOffset += 1
-                    } else if value.translation.height > 24 {
-                        weekOffset -= 1
+                    let width = value.translation.width
+                    let height = value.translation.height
+                    if abs(height) >= abs(width) {
+                        if height < -40 {
+                            moveMonths(1)
+                        } else if height > 40 {
+                            moveMonths(-1)
+                        }
+                    } else if width < -40 {
+                        moveMonths(1)
+                    } else if width > 40 {
+                        moveMonths(-1)
                     }
                 }
         )
+        .sheet(isPresented: $showingMonthPicker) {
+            MonthYearPickerSheet(year: year, month: month) { y, m in
+                let jumped = NoahFloatingCalendar.jump(year: y, month: m)
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    selectedDay = jumped.day
+                    weekOffset = jumped.weekOffset
+                }
+            }
+        }
         .clipShape(RoundedRectangle(cornerRadius: 20))
         .overlay {
             RoundedRectangle(cornerRadius: 20)
@@ -5955,7 +6179,7 @@ struct ExpenseView: View {
     private var monthIncome: Double { monthItems.filter(\.isIncome).reduce(0) { $0 + $1.amount } }
     private var monthExpense: Double { monthItems.filter { !$0.isIncome }.reduce(0) { $0 + $1.amount } }
 
-    var body: some View {
+    private var expenseHeader: some View {
         VStack(spacing: 14) {
             NavigationLink {
                 LockGateView(feature: .income) { IncomeHomeView() }
@@ -5978,12 +6202,23 @@ struct ExpenseView: View {
             }
             .padding(.horizontal)
             .padding(.top, 12)
+            .padding(.bottom, 12)
+        }
+        .background { GlassBarBackground() }
+    }
 
+    var body: some View {
+        // 表頭固定在頂部玻璃條裡,記帳列表捲到表頭和標題玻璃下。
+        Group {
             if sorted.isEmpty {
-                Text("還沒有紀錄，點右上角 + 新增一筆")
-                    .foregroundStyle(Theme.pink)
-                    .padding()
-                Spacer()
+                VStack {
+                    Text("還沒有紀錄，點右上角 + 新增一筆")
+                        .foregroundStyle(Theme.pink)
+                        .padding()
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity,
+                       alignment: .topLeading)
             } else {
                 List {
                     ForEach(sorted) { item in
@@ -6015,6 +6250,9 @@ struct ExpenseView: View {
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
             }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            expenseHeader
         }
         .creamPage(title: "天天記帳")
         .toolbar {
@@ -6232,7 +6470,7 @@ struct ShoppingListView: View {
         }
     }
 
-    var body: some View {
+    private var shoppingHeader: some View {
         VStack(spacing: 14) {
             HStack(spacing: 8) {
                 ForEach(categories, id: \.self) { category in
@@ -6298,7 +6536,15 @@ struct ShoppingListView: View {
                 }
                 .padding(.horizontal)
             }
+            .padding(.bottom, 12)
+        }
+        .background { GlassBarBackground() }
+    }
 
+    var body: some View {
+        // 表頭(分類/輸入/重複)固定在頂部玻璃條裡,
+        // 購物列表捲到表頭和標題玻璃下。
+        VStack(spacing: 14) {
             if sorted.isEmpty {
                 Text("這個分類是空的，在上面輸入要買的東西")
                     .foregroundStyle(Theme.pink)
@@ -6358,6 +6604,9 @@ struct ShoppingListView: View {
                     .padding(.bottom, 12)
                 }
             }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            shoppingHeader
         }
         .creamPage(title: "購物清單")
         .onAppear {
@@ -6692,6 +6941,74 @@ final class PeriodStore: ObservableObject {
             UserDefaults.standard.set(data, forKey: key)
         }
     }
+
+    /// 點日期記錄/取消那天是否經期,存檔並回傳切換後是否為經期日。
+    /// 取消:整段只有那天就刪紀錄;在頭尾就縮短;在中間就拆成兩段。
+    /// 新增:與相鄰紀錄合併(前後都有就橋接成一段),不然新開一段。
+    /// 平均週期/天數由 PeriodCycleInfo 依 records 重算,自動更新。
+    /// 未來日期不記錄(那是預計,不是實際),回傳目前狀態不變。
+    @discardableResult
+    func togglePeriodDay(_ day: Date) -> Bool {
+        let calendar = Calendar.current
+        let target = calendar.startOfDay(for: day)
+        func start(of record: PeriodRecord) -> Date {
+            calendar.startOfDay(for: record.startDate)
+        }
+        func end(of record: PeriodRecord) -> Date {
+            calendar.startOfDay(for: record.endDate ?? record.startDate)
+        }
+        func shifted(_ date: Date, _ days: Int) -> Date {
+            calendar.date(byAdding: .day, value: days, to: date) ?? date
+        }
+        let isPeriod = records.contains {
+            target >= start(of: $0) && target <= end(of: $0)
+        }
+        guard target <= calendar.startOfDay(for: Date()) else {
+            return isPeriod
+        }
+        var updated = records
+        if isPeriod {
+            guard let index = updated.firstIndex(where: {
+                target >= start(of: $0) && target <= end(of: $0)
+            }) else { return false }
+            var record = updated[index]
+            let recordStart = start(of: record)
+            let recordEnd = end(of: record)
+            if recordStart == recordEnd {
+                updated.remove(at: index)
+            } else if target == recordStart {
+                record.startDate = shifted(target, 1)
+                updated[index] = record
+            } else if target == recordEnd {
+                record.endDate = shifted(target, -1)
+                updated[index] = record
+            } else {
+                record.endDate = shifted(target, -1)
+                updated[index] = record
+                updated.append(PeriodRecord(
+                    startDate: shifted(target, 1), endDate: recordEnd))
+            }
+            records = updated.sorted { $0.startDate < $1.startDate }
+            return false
+        }
+        var newStart = target
+        var newEnd = target
+        var kept: [PeriodRecord] = []
+        for record in updated {
+            let recordStart = start(of: record)
+            let recordEnd = end(of: record)
+            if shifted(recordEnd, 1) == target
+                || shifted(recordStart, -1) == target {
+                newStart = min(newStart, recordStart)
+                newEnd = max(newEnd, recordEnd)
+            } else {
+                kept.append(record)
+            }
+        }
+        kept.append(PeriodRecord(startDate: newStart, endDate: newEnd))
+        records = kept.sorted { $0.startDate < $1.startDate }
+        return true
+    }
 }
 
 // MARK: - 六時期推算
@@ -6732,16 +7049,30 @@ enum PeriodPhase: Int, CaseIterable {
         }
     }
 
-    /// 圓環六段貓咪色,依時期順序
-    var color: Color {
+    /// 圓環六段貓咪色 (調亮版),依時期順序;末段用暖米色,
+    /// 不再跟底色一樣白到像段間白色小段
+    var colorHex: UInt32 {
         switch self {
-        case .menstrual: return Theme.hex(0x7A563E)       // 奶茶棕
-        case .follicularEarly: return Theme.hex(0x6F9BB8) // 藍眼
-        case .follicularLate: return Theme.hex(0xB98A2F)  // 黃眼
-        case .ovulation: return Theme.hex(0xC47B92)       // 肉球粉
-        case .lutealEarly: return Theme.hex(0x9A7F6D)     // 褐
-        case .lutealLate: return Theme.hex(0xFBF6EE)      // 奶白
+        case .menstrual: return 0xA67C5B       // 奶茶棕 (亮)
+        case .follicularEarly: return 0x93BCD3 // 藍眼 (亮)
+        case .follicularLate: return 0xD9AE4E  // 黃眼 (亮)
+        case .ovulation: return 0xE0A3B8       // 肉球粉 (亮)
+        case .lutealEarly: return 0xBFA48F     // 褐 (亮)
+        case .lutealLate: return 0xEAD9BE      // 暖米
         }
+    }
+
+    var color: Color { Theme.hex(colorHex) }
+
+    /// 與另一段顏色各半混色 (圓環起訖接縫的漸層中點用)
+    func blendedColor(with other: PeriodPhase) -> Color {
+        func channel(_ hex: UInt32, _ shift: UInt32) -> Double {
+            Double((hex >> shift) & 0xFF) / 255
+        }
+        return Color(
+            red: (channel(colorHex, 16) + channel(other.colorHex, 16)) / 2,
+            green: (channel(colorHex, 8) + channel(other.colorHex, 8)) / 2,
+            blue: (channel(colorHex, 0) + channel(other.colorHex, 0)) / 2)
     }
 
     /// 有標題插畫 (圓環中間、大卡下方)
@@ -6753,6 +7084,8 @@ enum PeriodPhase: Int, CaseIterable {
 struct PeriodCycleInfo {
     let cycleDay: Int
     let averageCycle: Int
+    /// 未四捨五入的平均週期 (大卡顯示一位小數用)
+    let averageCycleValue: Double
     let averageLength: Int
     let phase: PeriodPhase
     let daysUntilNext: Int
@@ -6771,8 +7104,9 @@ struct PeriodCycleInfo {
         let gaps = zip(starts.dropFirst(), starts).compactMap {
             calendar.dateComponents([.day], from: $1, to: $0).day
         }.filter { $0 > 0 }
-        let averageCycle = gaps.isEmpty ? 28
-            : Int((Double(gaps.reduce(0, +)) / Double(gaps.count)).rounded())
+        let averageCycleValue = gaps.isEmpty ? 28.0
+            : Double(gaps.reduce(0, +)) / Double(gaps.count)
+        let averageCycle = Int(averageCycleValue.rounded())
 
         let lengths = records.compactMap { record -> Int? in
             guard let end = record.endDate else { return nil }
@@ -6816,6 +7150,7 @@ struct PeriodCycleInfo {
         return PeriodCycleInfo(
             cycleDay: cycleDay,
             averageCycle: averageCycle,
+            averageCycleValue: averageCycleValue,
             averageLength: averageLength,
             phase: phase,
             daysUntilNext: averageCycle - cycleDay + 1,
@@ -6845,15 +7180,12 @@ struct PeriodPhaseRingView: View {
     var body: some View {
         VStack(spacing: 12) {
             ZStack {
-                Circle().fill(Theme.soft.opacity(0.55))
-                segments
-                // 奶白段在奶白底上靠這圈細邊看得出來
-                Circle()
-                    .stroke(Theme.brownMarking.opacity(0.35), lineWidth: 1)
-                    .padding(0.5)
-                Circle()
-                    .stroke(Theme.brownMarking.opacity(0.35), lineWidth: 1)
-                    .padding(lineWidth - 0.5)
+                // 底盤降低不透明並 blur 柔邊,跟頁面底色融合不留硬圈
+                Circle().fill(Theme.soft.opacity(0.35))
+                    .blur(radius: 10)
+                // 模糊光暈層讓圓環邊緣化進底色,主層微透明再融一點
+                segments.blur(radius: 6).opacity(0.5)
+                segments.opacity(0.9)
                 center
                 if let info {
                     bell(info: info)
@@ -6876,39 +7208,57 @@ struct PeriodPhaseRingView: View {
         .padding(.vertical, 8)
     }
 
+    /// 單圈連續 AngularGradient:段間不留縫 (沒有白色小段),
+    /// 每段中段維持本色,跨段界的一小段角度漸層混到下一段色;
+    /// 起訖接縫 (正上方) 用末段與首段的混色,繞一圈無跳色。
     private var segments: some View {
         let lengths = info?.segmentLengths ?? [5, 2, 6, 3, 5, 7]
         let total = lengths.reduce(0, +)
-        var starts: [Double] = []
+        let phases = PeriodPhase.allCases
+        let seam = phases[phases.count - 1].blendedColor(with: phases[0])
+        var stops: [Gradient.Stop] = [.init(color: seam, location: 0)]
         var acc = 0.0
-        for length in lengths {
-            starts.append(acc / total)
-            acc += length
+        for (index, phase) in phases.enumerated() {
+            let fraction = lengths[index] / total
+            // 漸層半寬:約半天角度,短段自動縮小避免色標順序倒置
+            let blend = min(0.02, fraction * 0.35)
+            stops.append(.init(color: phase.color,
+                               location: acc + blend))
+            stops.append(.init(color: phase.color,
+                               location: acc + fraction - blend))
+            acc += fraction
         }
-        return ZStack {
-            ForEach(Array(PeriodPhase.allCases.enumerated()),
-                    id: \.element.rawValue) { index, phase in
-                Circle()
-                    .trim(from: starts[index] + 0.004,
-                          to: starts[index] + lengths[index] / total - 0.004)
-                    .stroke(phase.color,
-                            style: StrokeStyle(lineWidth: lineWidth,
-                                               lineCap: .butt))
-                    .rotationEffect(.degrees(-90))
-                    .padding(lineWidth / 2)
-            }
-        }
+        stops.append(.init(color: seam, location: 1))
+        return Circle()
+            .stroke(AngularGradient(stops: stops, center: .center),
+                    style: StrokeStyle(lineWidth: lineWidth,
+                                       lineCap: .butt))
+            .rotationEffect(.degrees(-90))
+            .padding(lineWidth / 2)
     }
 
     private var center: some View {
         VStack(spacing: 2) {
+            // 原圖比例完整顯示 (scaledToFit),矩形柔邊 mask:
+            // 橫、直兩道線性漸層相疊,四邊化開,不裁成圓形
             Image((info?.phase ?? .menstrual).titledImageName)
-                .resizable().scaledToFill()
-                .frame(width: 168, height: 168)
+                .resizable().scaledToFit()
+                .frame(width: 196, height: 164)
                 .mask {
-                    RadialGradient(
-                        colors: [.white, .white.opacity(0.95), .clear],
-                        center: .center, startRadius: 72, endRadius: 84)
+                    LinearGradient(
+                        stops: [.init(color: .clear, location: 0.075),
+                                .init(color: .white, location: 0.15),
+                                .init(color: .white, location: 0.85),
+                                .init(color: .clear, location: 0.925)],
+                        startPoint: .leading, endPoint: .trailing)
+                }
+                .mask {
+                    LinearGradient(
+                        stops: [.init(color: .clear, location: 0),
+                                .init(color: .white, location: 0.10),
+                                .init(color: .white, location: 0.90),
+                                .init(color: .clear, location: 1)],
+                        startPoint: .top, endPoint: .bottom)
                 }
             if let info {
                 Text("\(info.cycleDay)天")
@@ -7005,7 +7355,24 @@ struct PeriodView: View {
                     records: sorted,
                     nextPredicted: nextPredicted,
                     averageCycleDays: info?.averageCycle ?? 28,
-                    averageLength: info?.averageLength ?? 5)
+                    averageLength: info?.averageLength ?? 5,
+                    onToggleDay: { day in
+                        // 點日期 toggle 經期並存檔;平均由 info 重算。
+                        // 新增那天同步進 Apple 健康,取消那天只刪
+                        // 本 App 自己寫進健康的那天。
+                        if store.togglePeriodDay(day) {
+                            Task {
+                                await PeriodHealthSync
+                                    .requestAndSync(store: store)
+                            }
+                        } else {
+                            Task {
+                                await PeriodHealthSync.deleteFromHealth(
+                                    record: PeriodRecord(
+                                        startDate: day, endDate: day))
+                            }
+                        }
+                    })
                     .listRowBackground(Theme.cream)
                     .listRowSeparator(.hidden)
                     .listRowInsets(EdgeInsets(top: 4, leading: 16,
@@ -7084,29 +7451,53 @@ struct PeriodCalendarView: View {
     let nextPredicted: Date?
     let averageCycleDays: Int
     let averageLength: Int
+    let onToggleDay: (Date) -> Void
 
     @State private var selectedDay: Date
     @State private var weekOffset = 0
+    @State private var showingMonthPicker = false
+    @State private var lastSwipeEndedAt: Date?
 
-    init(records: [PeriodRecord], nextPredicted: Date?, averageCycleDays: Int, averageLength: Int) {
+    init(records: [PeriodRecord], nextPredicted: Date?,
+         averageCycleDays: Int, averageLength: Int,
+         onToggleDay: @escaping (Date) -> Void) {
         self.records = records
         self.nextPredicted = nextPredicted
         self.averageCycleDays = averageCycleDays
         self.averageLength = averageLength
+        self.onToggleDay = onToggleDay
         _selectedDay = State(initialValue: Calendar.current.startOfDay(for: Date()))
     }
 
     private var gridDays: [Date] {
-        let calendar = Calendar.current
-        let today = calendar.startOfDay(for: Date())
-        let weekday = calendar.component(.weekday, from: today)
-        let offsetFromMonday = (weekday + 5) % 7
-        let thisMonday = calendar.date(
-            byAdding: .day, value: -offsetFromMonday + weekOffset * 7, to: today
-        ) ?? today
-        let firstDay = calendar.date(byAdding: .day, value: -7, to: thisMonday) ?? thisMonday
-        return (0..<35).compactMap {
-            calendar.date(byAdding: .day, value: $0, to: firstDay)
+        NoahFloatingCalendar.gridDays(weekOffset: weekOffset)
+    }
+
+    // 上下箭頭移一週:selectedDay 跟著移,標題年月才會跟著格子走。
+    private func moveWeeks(_ delta: Int) {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            weekOffset += delta
+            selectedDay = Calendar.current.date(
+                byAdding: .day, value: delta * 7, to: selectedDay)
+                ?? selectedDay
+        }
+    }
+
+    // 左右滑切換月份:往左滑下個月、往右滑上個月。
+    private func moveMonths(_ delta: Int) {
+        let moved = NoahFloatingCalendar.shifted(selectedDay,
+                                                 byMonths: delta)
+        withAnimation(.easeInOut(duration: 0.2)) {
+            selectedDay = moved.day
+            weekOffset = moved.weekOffset
+        }
+    }
+
+    private func goToday() {
+        NoahHaptics.tap()
+        withAnimation(.easeInOut(duration: 0.2)) {
+            selectedDay = Calendar.current.startOfDay(for: Date())
+            weekOffset = 0
         }
     }
 
@@ -7142,27 +7533,47 @@ struct PeriodCalendarView: View {
         let year = calendar.component(.year, from: selectedDay)
         let month = calendar.component(.month, from: selectedDay)
 
+        // 此日曆在 List 的一列裡:列內所有按鈕都必須加
+        // .buttonStyle(.plain),否則 SwiftUI 把整列當一個按鈕,
+        // 點任何地方會同時觸發列內全部按鈕(上下箭頭、今天、
+        // 35 個日期),最後一個日期在下個月,於是點今天跳下個月、
+        // 箭頭看起來失效。全部 plain 後各按各的。
         VStack(spacing: 6) {
             HStack {
-                Button { weekOffset -= 1 } label: {
-                    Image(systemName: "chevron.up").foregroundStyle(Theme.pink)
+                Button { moveWeeks(-1) } label: {
+                    Image(systemName: "chevron.up")
+                        .foregroundStyle(Theme.pink)
+                        .frame(width: 44, height: 32)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 Spacer()
-                Text(NoahDate.monthTitle(year: year, month: month))
-                    .font(.subheadline.bold())
-                    .foregroundStyle(Theme.pink)
-                Spacer()
-                Button { weekOffset += 1 } label: {
-                    Image(systemName: "chevron.down").foregroundStyle(Theme.pink)
+                // 點標題年月選月份(滾輪)
+                Button { showingMonthPicker = true } label: {
+                    HStack(spacing: 4) {
+                        Text(NoahDate.monthTitle(year: year, month: month))
+                            .font(.subheadline.bold())
+                            .foregroundStyle(Theme.pink)
+                        Image(systemName: "chevron.down")
+                            .font(.caption2.bold())
+                            .foregroundStyle(Theme.pink)
+                    }
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                Spacer()
+                Button { moveWeeks(1) } label: {
+                    Image(systemName: "chevron.down")
+                        .foregroundStyle(Theme.pink)
+                        .frame(width: 44, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
 
             HStack {
                 Spacer()
-                Button {
-                    weekOffset = 0
-                    selectedDay = today
-                } label: {
+                Button { goToday() } label: {
                     Text("今天")
                         .font(.caption.bold())
                         .foregroundStyle(Theme.cream)
@@ -7171,6 +7582,7 @@ struct PeriodCalendarView: View {
                         .background(Theme.pink)
                         .clipShape(Capsule())
                 }
+                .buttonStyle(.plain)
             }
 
             HStack(spacing: 0) {
@@ -7196,6 +7608,14 @@ struct PeriodCalendarView: View {
 
                     Button {
                         selectedDay = day
+                        // 點日期記錄/取消那天是否經期(未來不記)。
+                        // 剛左右滑完的放手不算點按,避免誤切換。
+                        let justSwiped = lastSwipeEndedAt.map {
+                            Date().timeIntervalSince($0) < 0.4
+                        } ?? false
+                        if day <= today && !justSwiped {
+                            onToggleDay(day)
+                        }
                     } label: {
                         VStack(spacing: 2) {
                             Text("\(calendar.component(.day, from: day))")
@@ -7225,6 +7645,7 @@ struct PeriodCalendarView: View {
                         }
                         .opacity(inMonth ? 1 : 0.35)
                     }
+                    .buttonStyle(.plain)
                 }
             }
 
@@ -7249,19 +7670,37 @@ struct PeriodCalendarView: View {
                 Spacer()
             }
             .padding(.top, 2)
+
+            Text("點日期可以記錄/取消那天是否經期,左右滑看前後月")
+                .font(.caption2)
+                .foregroundStyle(Theme.muted)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(12)
         .background(Theme.cream)
-        .gesture(
-            DragGesture(minimumDistance: 24)
+        .contentShape(RoundedRectangle(cornerRadius: 20))
+        // 左右滑看前後月:同時辨識不擋日期點按,水平位移夠大
+        // 且比垂直明顯才切月,垂直捲動交給外層 List。
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 30)
                 .onEnded { value in
-                    if value.translation.height < -24 {
-                        weekOffset += 1
-                    } else if value.translation.height > 24 {
-                        weekOffset -= 1
-                    }
+                    let width = value.translation.width
+                    let height = value.translation.height
+                    guard abs(width) > 40,
+                          abs(width) > abs(height) * 1.5 else { return }
+                    lastSwipeEndedAt = Date()
+                    moveMonths(width < 0 ? 1 : -1)
                 }
         )
+        .sheet(isPresented: $showingMonthPicker) {
+            MonthYearPickerSheet(year: year, month: month) { y, m in
+                let jumped = NoahFloatingCalendar.jump(year: y, month: m)
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    selectedDay = jumped.day
+                    weekOffset = jumped.weekOffset
+                }
+            }
+        }
         .clipShape(RoundedRectangle(cornerRadius: 20))
         .overlay {
             RoundedRectangle(cornerRadius: 20)
@@ -7673,6 +8112,7 @@ struct AddHomeCardView: View {
             .background(Theme.cream.ignoresSafeArea())
             .navigationTitle("加入功能卡")
             .navigationBarTitleDisplayMode(.inline)
+            .topGlassBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { onDone() }.foregroundStyle(Theme.pink)

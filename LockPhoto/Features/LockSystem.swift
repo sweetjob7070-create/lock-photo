@@ -1438,7 +1438,7 @@ struct LockSettingsView: View {
         .tint(Theme.pink)
         .navigationTitle("鎖定設定")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+        .topGlassBar()
         .confirmationDialog(
             "用哪個功能的密碼當統一密碼?",
             isPresented: $showSharedSourcePicker,

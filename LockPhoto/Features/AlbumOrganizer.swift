@@ -748,7 +748,7 @@ struct AlbumOrganizerView: View {
         .background(Theme.cream.ignoresSafeArea())
         .navigationTitle("整理相簿")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+        .topGlassBar()
         .tint(Theme.pink)
         .task { store.refreshAuthorization() }
         .onChange(of: scenePhase) { _, phase in
@@ -1009,7 +1009,7 @@ struct AlbumFilterView: View {
         .background(Theme.cream.ignoresSafeArea())
         .navigationTitle(filter.title)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+        .topGlassBar()
         .tint(Theme.pink)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -1430,7 +1430,7 @@ struct AlbumPickerSheet: View {
             .background(Theme.cream.ignoresSafeArea())
             .navigationTitle("加入相簿(\(assets.count) 個項目)")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(.ultraThinMaterial, for: .navigationBar)
+            .topGlassBar()
             .tint(Theme.pink)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

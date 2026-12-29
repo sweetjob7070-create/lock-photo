@@ -2,6 +2,7 @@ import PhotosUI
 import SwiftUI
 import UserNotifications
 import Vision
+import WebKit
 import WidgetKit
 
 // MARK: - 說明提示 (第一次顯示,設定可全部打開)
@@ -323,7 +324,19 @@ final class SubscriptionStore: ObservableObject {
     func mergeImported(_ imported: [SubscriptionItem]) -> Int {
         let unique = SubscriptionTextParser.deduplicated(imported)
         guard !unique.isEmpty else { return 0 }
-        var updated = items
+        // 清掉舊版解析誤產生的垃圾名稱,並把既有同名同方案重複筆合併成一筆。
+        var updated: [SubscriptionItem] = []
+        for existing in items
+        where !SubscriptionTextParser.isJunkName(existing.name) {
+            let key = SubscriptionTextParser.normalizedKey(existing.name)
+                + "|" + SubscriptionTextParser.normalizedKey(existing.plan ?? "")
+            if !updated.contains(where: {
+                SubscriptionTextParser.normalizedKey($0.name) + "|"
+                    + SubscriptionTextParser.normalizedKey($0.plan ?? "") == key
+            }) {
+                updated.append(existing)
+            }
+        }
         for incoming in unique {
             let nameKey = SubscriptionTextParser.normalizedKey(incoming.name)
             let sameName = updated.indices.filter {
@@ -332,12 +345,12 @@ final class SubscriptionStore: ObservableObject {
             let index: Int?
             if sameName.count <= 1 {
                 index = sameName.first
-            } else if let plan = incoming.plan, !plan.isEmpty,
-                      let match = sameName.first(where: {
-                          SubscriptionTextParser.normalizedKey(updated[$0].plan ?? "")
-                              == SubscriptionTextParser.normalizedKey(plan)
-                      }) {
-                index = match
+            } else if let plan = incoming.plan, !plan.isEmpty {
+                // 同名多筆且方案對不上:是另一筆方案,新增不要蓋掉別人。
+                index = sameName.first(where: {
+                    SubscriptionTextParser.normalizedKey(updated[$0].plan ?? "")
+                        == SubscriptionTextParser.normalizedKey(plan)
+                })
             } else {
                 index = sameName.first
             }
@@ -447,19 +460,26 @@ final class SubscriptionStore: ObservableObject {
     }
 }
 
-// MARK: 訂閱文字解析 (截圖 OCR / 捷徑傳入文字共用)
+// MARK: 訂閱文字解析 (截圖 OCR / 捷徑傳入文字 / 網頁登入匯入共用)
 //
-// 捷徑逐個點進訂閱詳情截圖 OCR,每筆文字以 --- 分隔傳入,例如:
+// 照 Apple 訂閱詳情頁格式:第一行 App 名,第二行方案名,接著金額週期
+// (「每年 $3,390.00」「每月 $90」,也吃 NT$90/月 這種寫法),最後
+// 「續訂日期:2027年12月19日」;已取消則是「將於2027年12月19日到期」。
+// 詳情頁下方的「App內購買」「取消訂閱」「若現在取消...」等行一律過濾,
+// 名稱只取第一個有效行,不產生未命名/App內購買/+100 這類垃圾名稱。
+// 多筆詳情以 --- 分隔,例如:
 //   iCloud+
 //   iCloud+ 200 GB 儲存空間方案
-//   NT$90/月
-//   續訂日期 2026年1月1日
+//   每月 $90
+//   續訂日期:2026年1月1日
+//   取消訂閱
 //   ---
 //   YouTube Premium
 //   個人方案
-//   NT$179/月
+//   每月 $179
 //   將於2026年1月1日到期
-// 列表頁截圖(名稱+方案+續訂日期,通常沒有金額)也要能解析:
+// 列表頁(名稱+方案+續訂日期,通常沒有金額)也要能解析:
+//   有效
 //   iCloud+
 //   iCloud+ 200 GB
 //   續訂日期:2026年1月1日
@@ -482,7 +502,7 @@ enum SubscriptionTextParser {
     /// 同名不同方案保留兩筆。
     static func deduplicated(_ items: [SubscriptionItem]) -> [SubscriptionItem] {
         var result: [SubscriptionItem] = []
-        for item in items {
+        for item in items where !isJunkName(item.name) {
             let sameName = result.indices.filter {
                 normalizedKey(result[$0].name) == normalizedKey(item.name)
             }
@@ -564,7 +584,8 @@ enum SubscriptionTextParser {
         // 多個續訂/到期行 = 列表頁,逐筆切;只有一個 = 詳情頁整段解析,
         // 詳情頁下方的其他方案選項價格才不會被當成新訂閱。
         let renewalLines = lines.filter {
-            !isButtonOrSettingLine($0) && isRenewalStatusLine($0)
+            !isButtonOrSettingLine($0) && !isJunkLine($0)
+                && isRenewalStatusLine($0)
         }.count
         if renewalLines > 1 {
             return parseList(lines)
@@ -591,7 +612,13 @@ enum SubscriptionTextParser {
 
         mutating func addText(_ rawLine: String) {
             let line = SubscriptionTextParser.cleanNameOrPlan(rawLine)
-            guard !line.isEmpty else { return }
+            // 名稱取第一個有效行:垃圾行(App內購買/未命名/+100/若現在取消...)
+            // 與純週期字(每年/每月)永遠不當名稱或方案。
+            guard !line.isEmpty,
+                  !SubscriptionTextParser.isNoise(line),
+                  SubscriptionTextParser.cycleOnlyLine(line) == nil else {
+                return
+            }
             if name == nil {
                 name = line
             } else if SubscriptionTextParser.normalizedKey(line)
@@ -659,6 +686,10 @@ enum SubscriptionTextParser {
     private static func parseDetail(_ lines: [String]) -> SubscriptionItem? {
         var draft = Draft()
         for line in lines {
+            if isFooterLine(line) { break }
+            // 垃圾行整行跳過,連裡面的日期/到期字眼都不採信
+            // (例如「若現在取消...將於...到期」不是已取消狀態)。
+            if isJunkLine(line) { continue }
             if isSectionHeader(line) {
                 if isExpiredSection(line) { draft.isCancelled = true }
                 continue
@@ -714,6 +745,8 @@ enum SubscriptionTextParser {
         }
 
         for line in lines {
+            if isFooterLine(line) { break }
+            if isJunkLine(line) { continue }
             if isSectionHeader(line) {
                 // 有效/已過期是分區標題:先收上一筆,之後的筆數套用該區狀態
                 flush()
@@ -769,7 +802,9 @@ enum SubscriptionTextParser {
     // MARK: 行分類
 
     private static func cleanedLines(_ chunk: String) -> [String] {
+        // 網頁 innerText 的表格欄位以 Tab 分隔,一併切成行。
         chunk.components(separatedBy: .newlines)
+            .flatMap { $0.components(separatedBy: "\t") }
             .map { line in
                 var text = line.trimmingCharacters(in: .whitespaces)
                 // 去掉行首符號(返回箭頭、勾選、項目符號)
@@ -795,23 +830,64 @@ enum SubscriptionTextParser {
     }
 
     private static let noiseExact: Set<String> = [
-        "訂閱", "管理訂閱", "訂閱項目", "我的訂閱", "訂閱管理",
+        "訂閱", "管理訂閱", "訂閱項目", "我的訂閱", "訂閱管理", "你的訂閱",
         "取消訂閱", "續訂訂閱", "續訂", "取消", "完成", "繼續", "下一個",
-        "上一步", "確定", "關閉", "返回", "設定", "帳號", "帳戶",
-        "媒體與購買項目", "購買項目", "選項", "其他選項", "方案選項",
-        "查看所有方案", "變更方案", "方案", "價格", "名稱",
+        "上一步", "確定", "關閉", "返回", "設定", "帳號", "帳戶", "帳號設定",
+        "媒體與購買項目", "購買項目", "購買記錄", "選項", "其他選項", "方案選項",
+        "查看所有方案", "變更方案", "方案", "價格", "名稱", "登入", "登出",
         "續訂日期", "到期日期", "到期日", "下次扣款日", "扣款日",
-        "Apple", "Apple Inc.", "Apple ID",
+        "App內購買", "App 內購買", "內購買", "未命名", "未命名訂閱",
+        // apps.apple.com 網頁導覽列,不是訂閱名稱
+        "Today", "遊戲", "App", "Arcade", "搜尋", "商店", "支援", "裝置",
+        "Apple", "Apple Inc.", "Apple ID", "Apple帳號", "Apple 帳號",
         "subscriptions", "manage subscriptions", "cancel subscription",
+        "in-app purchases", "in app purchases", "unnamed",
         "options", "settings", "subscribe", "renew", "plan", "price",
         "renewal date", "expires", "account", "NT$", "$", "NT",
     ]
+
+    /// 永遠不能當訂閱名稱的名字(舊版誤產生的垃圾名稱也靠這個清掉)。
+    static func isJunkName(_ name: String) -> Bool {
+        let compact = name.replacingOccurrences(of: " ", with: "")
+        if ["App內購買", "內購買", "未命名", "未命名訂閱", "取消訂閱"]
+            .contains(compact) {
+            return true
+        }
+        // +100、-50 這類純增減數字不是名稱
+        return compact.range(
+            of: #"^[+\-]\d[\d,]*(\.\d+)?$"#, options: .regularExpression) != nil
+    }
+
+    /// 整行跳過的垃圾行:按鈕、取消說明、條款連結等,
+    /// 裡面就算有日期/金額/到期字眼也不採信。
+    private static func isJunkLine(_ line: String) -> Bool {
+        if isJunkName(line) { return true }
+        let compact = line.replacingOccurrences(of: " ", with: "")
+        let prefixes = [
+            "App內購買", "取消訂閱", "續訂訂閱", "若現在取消", "如果現在取消",
+            "若您現在取消", "如果您現在取消", "現在取消", "取消後",
+            "訂閱條款", "條款與條件", "使用條款", "隱私權政策", "了解更多",
+            "自動續訂將", "付款將", "您的訂閱將自動續訂", "訂閱將自動續訂",
+        ]
+        if prefixes.contains(where: { compact.hasPrefix($0) }) { return true }
+        let lower = line.lowercased()
+        return lower.hasPrefix("if you cancel")
+            || lower.hasPrefix("in-app purchase")
+    }
+
+    /// 網頁頁尾:到這裡訂閱內容就結束了,後面不再解析。
+    private static func isFooterLine(_ line: String) -> Bool {
+        let markers = ["隱私權政策", "條款與條件", "網站地圖", "版權所有",
+                       "Copyright", "copyright", "©"]
+        return markers.contains { line.contains($0) }
+            && extractDate(line) == nil && extractPrice(line) == nil
+    }
 
     private static func isNoise(_ line: String) -> Bool {
         if noiseExact.contains(line) || noiseExact.contains(line.lowercased()) {
             return true
         }
-        if isButtonOrSettingLine(line) { return true }
+        if isJunkLine(line) || isButtonOrSettingLine(line) { return true }
         if line.contains("@") || line.lowercased().contains("http") {
             return true
         }
@@ -845,8 +921,9 @@ enum SubscriptionTextParser {
     }
 
     private static func isCancelledLine(_ line: String) -> Bool {
-        // 注意:「取消訂閱」是按鈕,不是已取消狀態
-        if isButtonOrSettingLine(line) { return false }
+        // 注意:「取消訂閱」是按鈕、「若現在取消...」是說明,都不是已取消狀態。
+        // 真正已取消是「將於...到期」。
+        if isButtonOrSettingLine(line) || isJunkLine(line) { return false }
         let markers = ["已取消", "不會續訂", "不再續訂", "將到期",
                        "到期後不再", "訂閱已取消"]
         if markers.contains(where: { line.contains($0) }) { return true }
@@ -961,8 +1038,29 @@ enum SubscriptionTextParser {
             }
             var head: String?
             if let matchRange = Range(match.range, in: line) {
-                let prefix = String(line[..<matchRange.lowerBound])
+                var prefix = String(line[..<matchRange.lowerBound])
                     .trimmingCharacters(in: CharacterSet(charactersIn: " :・-–—"))
+                // 「每年 $3,390.00」「每月 $90」:週期字在金額前面,
+                // 它是週期不是名稱/方案,剝掉;「個人方案 每月 $179」則留方案。
+                let cycleWords = ["每半年", "每週", "每周", "每月", "每季",
+                                  "每年", "半年繳", "週繳", "月繳", "季繳", "年繳"]
+                var stripped = true
+                while stripped {
+                    stripped = false
+                    for word in cycleWords {
+                        if prefix.hasPrefix(word) {
+                            prefix = String(prefix.dropFirst(word.count))
+                                .trimmingCharacters(
+                                    in: CharacterSet(charactersIn: " :・-–—"))
+                            stripped = true
+                        } else if prefix.hasSuffix(word) {
+                            prefix = String(prefix.dropLast(word.count))
+                                .trimmingCharacters(
+                                    in: CharacterSet(charactersIn: " :・-–—"))
+                            stripped = true
+                        }
+                    }
+                }
                 let labelSuffixes = ["價格", "費用", "金額", "售價"]
                 if !prefix.isEmpty, !isNoise(prefix),
                    !labelSuffixes.contains(where: { prefix.hasSuffix($0) }),
@@ -1092,6 +1190,8 @@ struct SubscriptionsView: View {
     @State private var importedPreview: [SubscriptionItem] = []
     @State private var showingImportConfirm = false
     @State private var showingShortcutGuide = false
+    @State private var showingWebImport = false
+    @State private var webImportPreview: [SubscriptionItem] = []
     @State private var statusMessage = ""
 
     var body: some View {
@@ -1123,7 +1223,7 @@ struct SubscriptionsView: View {
         }
         .creamPage(title: "訂閱管理")
         .helpHint(id: "subscriptions",
-                  text: "Apple 不開放讀取你的訂閱清單。先點「加入更新訂閱捷徑」裝好捷徑,之後點「更新訂閱」,逐個點進訂閱詳情、等震動、返回、選繼續,最後選完成就會自動更新。扣款前 3 天、試用到期前 2 天會提醒你。")
+                  text: "Apple 不開放讀取你的訂閱清單。可以用「網頁登入匯入」在 Apple 官方頁面自行登入後解析此頁,或先點「加入更新訂閱捷徑」裝好捷徑,之後點「更新訂閱」逐個點進訂閱詳情更新。扣款前 3 天、試用到期前 2 天會提醒你。")
         .sheet(isPresented: $showingNew) {
             SubscriptionEditorView(item: nil)
         }
@@ -1135,6 +1235,18 @@ struct SubscriptionsView: View {
         }
         .sheet(isPresented: $showingImportConfirm) {
             importConfirm
+        }
+        .sheet(isPresented: $showingWebImport, onDismiss: {
+            // 網頁 sheet 關閉後才跳確認匯入,避免兩個 sheet 互相擋住。
+            if !webImportPreview.isEmpty {
+                importedPreview = webImportPreview
+                webImportPreview = []
+                showingImportConfirm = true
+            }
+        }) {
+            SubscriptionWebImportView { parsed in
+                webImportPreview = parsed
+            }
         }
         .onChange(of: pickerItem) { _, newItem in
             Task { await importScreenshot(newItem) }
@@ -1171,6 +1283,18 @@ struct SubscriptionsView: View {
             Button { runUpdateShortcut() } label: {
                 PinkButtonLabel(title: "更新訂閱", systemImage: "arrow.triangle.2.circlepath")
             }
+            Button { showingWebImport = true } label: {
+                Label("網頁登入匯入", systemImage: "globe")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(Theme.pink)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .pinkBorderBox()
+            }
+            Text("網頁登入匯入:在 Apple 官方頁面自行登入(Face ID 自動填入),登入後進到訂閱列表或詳情頁,按「解析此頁」就會讀取頁面文字匯入。密碼只在 Apple 頁面輸入,不經諾雅方舟儲存。")
+                .font(.footnote)
+                .foregroundStyle(Theme.muted)
+                .frame(maxWidth: .infinity, alignment: .leading)
             Button { openShortcutInstallPage() } label: {
                 Label("加入更新訂閱捷徑", systemImage: "square.and.arrow.down")
                     .font(.subheadline.bold())
@@ -1274,6 +1398,7 @@ struct SubscriptionsView: View {
                 }
             }
             .navigationTitle("確認匯入")
+            .topGlassBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { showingImportConfirm = false }
@@ -1392,6 +1517,162 @@ struct SubscriptionsView: View {
     }
 }
 
+// MARK: 網頁登入匯入 (Apple 官方訂閱頁)
+//
+// 使用者自己在 Apple 官方頁面登入(密碼由系統 Face ID 自動填入),
+// App 不儲存、不讀取密碼,也不注入任何讀密碼的 JS。
+// 登入後按「解析此頁」,只用 evaluateJavaScript 讀 document.body.innerText
+// 這段頁面顯示文字,交給 SubscriptionTextParser 解析匯入。
+
+private final class SubscriptionWebModel: NSObject, ObservableObject,
+    WKNavigationDelegate {
+    let webView: WKWebView
+    @Published var isLoading = true
+    @Published var canGoBack = false
+    @Published var canGoForward = false
+
+    override init() {
+        let configuration = WKWebViewConfiguration()
+        // 用預設資料儲存,登入狀態(cookie)保留,下次不用重登;
+        // 密碼本身不經 App,自動填入由系統處理。
+        configuration.websiteDataStore = .default()
+        webView = WKWebView(frame: .zero, configuration: configuration)
+        super.init()
+        webView.navigationDelegate = self
+        webView.allowsBackForwardNavigationGestures = true
+        if let url = URL(
+            string: "https://apps.apple.com/account/subscriptions") {
+            webView.load(URLRequest(url: url))
+        }
+    }
+
+    func webView(_ webView: WKWebView,
+                 didStartProvisionalNavigation navigation: WKNavigation!) {
+        isLoading = true
+        refreshNavigationState()
+    }
+
+    func webView(_ webView: WKWebView,
+                 didFinish navigation: WKNavigation!) {
+        isLoading = false
+        refreshNavigationState()
+    }
+
+    func webView(_ webView: WKWebView,
+                 didFail navigation: WKNavigation!, withError error: Error) {
+        isLoading = false
+        refreshNavigationState()
+    }
+
+    func webView(_ webView: WKWebView,
+                 didFailProvisionalNavigation navigation: WKNavigation!,
+                 withError error: Error) {
+        isLoading = false
+        refreshNavigationState()
+    }
+
+    private func refreshNavigationState() {
+        canGoBack = webView.canGoBack
+        canGoForward = webView.canGoForward
+    }
+
+    /// 只讀頁面顯示文字,不讀表單欄位、不讀密碼。
+    func readPageText(completion: @escaping (String) -> Void) {
+        webView.evaluateJavaScript(
+            "document.body ? document.body.innerText : ''"
+        ) { result, _ in
+            let text = result as? String ?? ""
+            DispatchQueue.main.async { completion(text) }
+        }
+    }
+}
+
+private struct SubscriptionWebViewRepresentable: UIViewRepresentable {
+    let webView: WKWebView
+
+    func makeUIView(context: Context) -> WKWebView { webView }
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
+}
+
+struct SubscriptionWebImportView: View {
+    let onParsed: ([SubscriptionItem]) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @StateObject private var model = SubscriptionWebModel()
+    @State private var statusMessage = ""
+    @State private var isParsing = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                Text("在 Apple 官方頁面自行登入(Face ID 自動填入),登入後進到訂閱列表或某個訂閱的詳情頁,再按下方「解析此頁」。密碼只在 Apple 頁面輸入,不經諾雅方舟儲存;App 只讀取頁面顯示的文字來匯入訂閱。")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+                    .padding(.vertical, 10)
+                if model.isLoading {
+                    ProgressView()
+                        .padding(.bottom, 8)
+                }
+                SubscriptionWebViewRepresentable(webView: model.webView)
+                if !statusMessage.isEmpty {
+                    Text(statusMessage)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.pink)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal)
+                        .padding(.top, 8)
+                }
+                HStack(spacing: 14) {
+                    Button { model.webView.goBack() } label: {
+                        Image(systemName: "chevron.backward")
+                    }
+                    .disabled(!model.canGoBack)
+                    Button { model.webView.goForward() } label: {
+                        Image(systemName: "chevron.forward")
+                    }
+                    .disabled(!model.canGoForward)
+                    Button { model.webView.reload() } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    Spacer()
+                    Button { parseCurrentPage() } label: {
+                        Label("解析此頁", systemImage: "doc.text.magnifyingglass")
+                            .font(.subheadline.bold())
+                    }
+                    .disabled(isParsing)
+                }
+                .foregroundStyle(Theme.pink)
+                .padding()
+            }
+            .background(Theme.cream.ignoresSafeArea())
+            .navigationTitle("網頁登入匯入")
+            .navigationBarTitleDisplayMode(.inline)
+            .topGlassBar()
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("關閉") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func parseCurrentPage() {
+        isParsing = true
+        statusMessage = ""
+        model.readPageText { text in
+            let parsed = SubscriptionTextParser.parse(text)
+            isParsing = false
+            if parsed.isEmpty {
+                statusMessage = "這一頁讀不到訂閱。請先登入,進到訂閱列表或訂閱詳情頁,再按「解析此頁」。"
+            } else {
+                onParsed(parsed)
+                dismiss()
+            }
+        }
+    }
+}
+
 struct SubscriptionEditorView: View {
     let item: SubscriptionItem?
     @Environment(\.dismiss) private var dismiss
@@ -1442,6 +1723,7 @@ struct SubscriptionEditorView: View {
                 }
             }
             .navigationTitle(item == nil ? "新增訂閱" : "編輯訂閱")
+            .topGlassBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
