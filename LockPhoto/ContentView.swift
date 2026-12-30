@@ -144,11 +144,13 @@ struct GlassBarBackground: View {
 /// 系統 navigationBar 層,畫在這條玻璃上面,所以文字保持清晰。
 /// 不吃觸控,捲動與按鈕都不受影響。
 struct GlassTopBarOverlay: View {
+    /// 上方一整段玻璃高度(公分):沒按鈕列 2.2,有按鈕列 3.3,不分段。
+    var heightCM: CGFloat = 2.2
     var body: some View {
         GeometryReader { geo in
             VStack(spacing: 0) {
                 GlassBarBackground()
-                    .frame(height: geo.safeAreaInsets.top + 54)
+                    .frame(height: max(geo.safeAreaInsets.top + 54, heightCM * 58))
                 Spacer(minLength: 0)
             }
         }
@@ -373,21 +375,21 @@ extension View {
     /// 標題是自訂 principal item、頁面底色又是實色 cream,
     /// 內容捲到標題下不會透。overlay 玻璃條保證透出模糊,
     /// 且不吃觸控,標題/返回/右上按鈕仍在它上面清晰可按。
-    func topGlassBar() -> some View {
+    func topGlassBar(buttonRow: Bool = false) -> some View {
         self
             .glassScrollEdge()
             .toolbarBackground(.hidden, for: .navigationBar)
             .overlay(alignment: .top) {
-                GlassTopBarOverlay()
+                GlassTopBarOverlay(heightCM: buttonRow ? 3.3 : 2.2)
             }
     }
 
-    func creamPage(title: String) -> some View {
+    func creamPage(title: String, buttonRow: Bool = false) -> some View {
         self
             .background(Theme.cream.ignoresSafeArea())
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
-            .topGlassBar()
+            .topGlassBar(buttonRow: buttonRow)
             .keyboardDismissToolbar()
             .toolbar {
                 ToolbarItem(placement: .principal) {
@@ -2146,9 +2148,8 @@ struct NotesView: View {
             tabBar
                 .padding(.horizontal)
                 .padding(.vertical, 12)
-                .background { GlassBarBackground() }
         }
-        .creamPage(title: "時光手帳")
+        .creamPage(title: "時光手帳", buttonRow: true)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
@@ -4524,7 +4525,7 @@ struct DiaryView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.cream.ignoresSafeArea())
-        .creamPage(title: "今日片段")
+        .creamPage(title: "今日片段", buttonRow: true)
         .navigationBarBackButtonHidden(selectedBook != nil)
         .toolbar {
             if selectedBook == nil && lockStore.hasPIN(for: .diary) {
