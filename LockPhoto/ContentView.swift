@@ -48,6 +48,14 @@ enum Theme {
     // 大按鈕固定咖色白字 (像薪水計算鈕):深色不再變大白鈕。
     static let buttonFill = hex(0x7A563E)
     static let buttonText = Color.white
+    // 次要按鈕:深色咖色底白字,不再黑底(#171210)白框;
+    // 淺色維持米白底咖字咖框。未選中切換鈕也用這組。
+    static let secondaryFill = dynamic(light: 0xFBF6EE, dark: 0x7A563E)
+    static let secondaryBorder = dynamic(light: 0x7A563E, dark: 0x7A563E)
+    static let secondaryText = dynamic(light: 0x7A563E, dark: 0xFFFFFF)
+    // 切換鈕未選中:深色用較深咖 #453325,跟選中 #7A563E 分得出來,
+    // 一樣不是黑底白框。
+    static let unselectedFill = dynamic(light: 0xFBF6EE, dark: 0x453325)
     // 載具卡圖片去背底:不動,維持原值 (淺色 cream / 深色原填色)
     static let homeCardWhiteImageBackdrop = dynamic(light: 0xFBF6EE, dark: 0x453325)
 
@@ -92,14 +100,44 @@ enum NoahDate {
     }
 }
 
+/// 金額 Double 轉 Int 安全上限:超大/NaN/inf 直接 Int() 會閃退,
+/// 一律先夾在安全範圍再轉;顯示與編輯初始值都走這裡。
+enum NoahMoney {
+    /// 可輸入/儲存的金額上限(小於 1 兆),超過視為無效輸入。
+    static let maxAmount: Double = 999_999_999_999
+    static func safeInt(_ value: Double) -> Int {
+        guard value.isFinite else { return 0 }
+        return Int(min(max(value.rounded(), -9_000_000_000_000_000),
+                       9_000_000_000_000_000))
+    }
+    static func text(_ value: Double) -> String {
+        guard value.isFinite else { return "0" }
+        if value == value.rounded() && abs(value) <= 9_000_000_000_000_000 {
+            return String(safeInt(value))
+        }
+        return String(format: "%.2f", value)
+    }
+    /// 解析使用者輸入金額:容忍千分位逗號與空白,超上限回 nil。
+    static func parse(_ text: String) -> Double? {
+        let cleaned = text
+            .replacingOccurrences(of: ",", with: "")
+            .replacingOccurrences(of: " ", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let value = Double(cleaned), value.isFinite,
+              value > 0, value <= maxAmount else { return nil }
+        return value
+    }
+}
+
 struct PinkButtonLabel: View {
     let title: String
     let systemImage: String
 
     var body: some View {
         Label(title, systemImage: systemImage)
-            .lineLimit(1)
+            .lineLimit(2)
             .minimumScaleFactor(0.7)
+            .multilineTextAlignment(.center)
             .font(.headline.bold())
             .foregroundStyle(Theme.buttonText)
             .frame(maxWidth: .infinity)
@@ -125,9 +163,19 @@ struct PageTitle: View {
 /// 不加底線,上方一整段不分段。
 struct GlassBarBackground: View {
     var body: some View {
+        // 單層很透霧面;下緣用漸層遮罩淡出,不留硬邊線。
         Rectangle()
             .fill(.ultraThinMaterial)
             .opacity(0.3)
+            .mask {
+                LinearGradient(
+                    stops: [
+                        .init(color: .black, location: 0),
+                        .init(color: .black, location: 0.86),
+                        .init(color: .clear, location: 1)
+                    ],
+                    startPoint: .top, endPoint: .bottom)
+            }
     }
 }
 
@@ -156,6 +204,10 @@ struct GlassTopBarOverlay: View {
 final class TabSwipeGate: ObservableObject {
     static let shared = TabSwipeGate()
     @Published var blocked = false
+    /// 原生快捷列各格在 window 的中心點與尺寸(左右滑泡泡對齊用),
+    /// 由 TabBarLongPressInstaller 量測實際按鈕後寫入。
+    @Published var tabButtonCenters: [CGPoint] = []
+    @Published var tabButtonSize: CGSize = .zero
 }
 
 enum NoahHaptics {
@@ -223,7 +275,10 @@ enum NoahFloatingCalendar {
 struct NoahInfiniteCalendar<DayContent: View>: View {
     let anchorDay: Date
     var resetToken: Int = 0
-    var height: CGFloat = 122
+    var height: CGFloat = 140
+    /// 嵌在整頁捲動(List/ScrollView)裡時開啟:內層不再自己捲,
+    /// 改用上下鈕換週,避免同方向巢狀捲動把整頁卡住。
+    var embeddedInPageScroll: Bool = false
     var weekdayLabels: [String] = ["一", "二", "三", "四", "五", "六", "日"]
     @ViewBuilder let dayContent: (Date) -> DayContent
 
@@ -253,8 +308,39 @@ struct NoahInfiniteCalendar<DayContent: View>: View {
                 Text(visibleMonthTitle)
                     .font(.caption.bold().monospacedDigit())
                     .foregroundStyle(Theme.pink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                 Spacer()
+                if embeddedInPageScroll {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            scrolledWeek = (scrolledWeek ?? 0) - 1
+                        }
+                    } label: {
+                        Image(systemName: "chevron.up")
+                            .font(.caption.bold())
+                            .foregroundStyle(Theme.pink)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("看前一週")
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            scrolledWeek = (scrolledWeek ?? 0) + 1
+                        }
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.caption.bold())
+                            .foregroundStyle(Theme.pink)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("看後一週")
+                }
             }
+            .frame(minHeight: embeddedInPageScroll ? 44 : 0)
             HStack(spacing: 0) {
                 ForEach(weekdayLabels, id: \.self) { label in
                     Text(label)
@@ -265,18 +351,7 @@ struct NoahInfiniteCalendar<DayContent: View>: View {
                         .frame(maxWidth: .infinity)
                 }
             }
-            ScrollView(.vertical, showsIndicators: false) {
-                LazyVStack(spacing: 4) {
-                    ForEach(-2600...2600, id: \.self) { offset in
-                        weekRow(offset: offset)
-                            .id(offset)
-                    }
-                }
-                .scrollTargetLayout()
-            }
-            .scrollPosition(id: $scrolledWeek, anchor: .center)
-            .scrollTargetBehavior(.viewAligned)
-            .frame(height: 122)
+            calendarScrollView
             .onChange(of: resetToken) { _, _ in
                 withAnimation(.easeInOut(duration: 0.25)) {
                     scrolledWeek = 0
@@ -293,6 +368,30 @@ struct NoahInfiniteCalendar<DayContent: View>: View {
         .shadow(color: .black.opacity(0.18), radius: 10, x: 0, y: 4)
     }
 
+    @ViewBuilder
+    private var calendarScrollView: some View {
+        let scrollView = ScrollView(.vertical, showsIndicators: false) {
+            LazyVStack(spacing: 4) {
+                ForEach(-2600...2600, id: \.self) { offset in
+                    weekRow(offset: offset)
+                        .id(offset)
+                }
+            }
+            .scrollTargetLayout()
+        }
+        .scrollPosition(id: $scrolledWeek, anchor: .center)
+        .scrollTargetBehavior(.viewAligned)
+        .scrollIndicators(.hidden)
+        // 44pt 列高 x 3 週 = 140;呼叫端傳更大的 height
+        // (習慣頁 320)以前被寫死的 122 忽略,維持三週高度不暴增。
+        .frame(height: min(height, 140))
+        if embeddedInPageScroll {
+            scrollView.scrollDisabled(true)
+        } else {
+            scrollView
+        }
+    }
+
     private func weekRow(offset: Int) -> some View {
         let calendar = Calendar.current
         let monday = monday(offset: offset)
@@ -304,7 +403,7 @@ struct NoahInfiniteCalendar<DayContent: View>: View {
                     .frame(maxWidth: .infinity)
             }
         }
-        .frame(height: 38)
+        .frame(height: 44)
     }
 }
 
@@ -349,6 +448,8 @@ struct MonthYearPickerSheet: View {
             Button("取消") { dismiss() }
                 .font(.subheadline.bold())
                 .foregroundStyle(Theme.pink)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
         .padding()
         .background(Theme.cream.ignoresSafeArea())
@@ -374,6 +475,10 @@ extension View {
     /// 高度一律 2.2 公分。hasNavBar=false 用在首頁(無導覽列)。
     func topGlassBar(buttonRow: Bool = false,
                      hasNavBar: Bool = true) -> some View {
+        // buttonRow 頁的按鈕列放在導覽列 principal 位置,
+        // 直接進 2.2 公分單層玻璃裡,不另外加高玻璃;
+        // 內容一律從玻璃下緣 + 28pt 開始。
+        _ = buttonRow
         let safeTop = UIApplication.shared.connectedScenes
             .compactMap { ($0 as? UIWindowScene)?.keyWindow }
             .first?.safeAreaInsets.top ?? 59
@@ -390,7 +495,8 @@ extension View {
             }
     }
 
-    func creamPage(title: String, buttonRow: Bool = false) -> some View {
+    func creamPage(title: String, buttonRow: Bool = false,
+                   hideTitle: Bool = false) -> some View {
         self
             .background(Theme.cream.ignoresSafeArea())
             .navigationTitle("")
@@ -398,10 +504,31 @@ extension View {
             .topGlassBar(buttonRow: buttonRow)
             .keyboardDismissToolbar()
             .toolbar {
-                ToolbarItem(placement: .principal) {
-                    PageTitle(title: title)
+                if !hideTitle {
+                    ToolbarItem(placement: .principal) {
+                        PageTitle(title: title)
+                    }
                 }
             }
+    }
+
+    /// 次要按鈕外框:深色咖底白字(標籤文字用 Theme.secondaryText),
+    /// 不用 pinkBorderBox 的黑底白框。輸入框/卡片仍用 pinkBorderBox。
+    func secondaryButtonBox(cornerRadius: CGFloat = 16) -> some View {
+        self
+            .background(Theme.secondaryFill)
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+            .overlay {
+                RoundedRectangle(cornerRadius: cornerRadius)
+                    .stroke(Theme.secondaryBorder, lineWidth: 1.5)
+            }
+    }
+
+    /// 小圖示按鈕最小點擊面積 44x44(視覺尺寸不變)。
+    func minTapTarget() -> some View {
+        self
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
     }
 
     /// 新手引導:整頁變暗 + 中央提示卡突出。
@@ -422,6 +549,8 @@ extension View {
                 } label: {
                     Image(systemName: "keyboard.chevron.compact.down")
                         .foregroundStyle(Theme.pink)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
             }
         }
@@ -499,7 +628,7 @@ struct DimHelpHintModifier: ViewModifier {
                                 .font(.subheadline.bold())
                                 .foregroundStyle(Theme.buttonText)
                                 .padding(.horizontal, 28)
-                                .padding(.vertical, 10)
+                                .padding(.vertical, 12)
                                 .background(Capsule().fill(Theme.buttonFill))
                                 .buttonStyle(.plain)
                         }
@@ -576,13 +705,33 @@ struct TabBarLongPressInstaller: UIViewRepresentable {
                         : UIColor(red: 0x9A / 255, green: 0x7F / 255,
                                   blue: 0x6D / 255, alpha: 1)
                 }
+                // 量測實際格子位置給左右滑泡泡對齊(浮動列有邊距,
+                // 不能用螢幕寬/5 推算)
+                let buttons = bar.subviews
+                    .filter { $0 is UIControl && $0.frame.width > 20 }
+                    .sorted { $0.frame.minX < $1.frame.minX }
+                if buttons.count >= 5 {
+                    let centers = buttons.map {
+                        bar.convert(CGPoint(x: $0.frame.midX,
+                                            y: $0.frame.midY), to: nil)
+                    }
+                    let size = buttons[0].frame.size
+                    if TabSwipeGate.shared.tabButtonCenters != centers {
+                        TabSwipeGate.shared.tabButtonCenters = centers
+                    }
+                    if TabSwipeGate.shared.tabButtonSize != size {
+                        TabSwipeGate.shared.tabButtonSize = size
+                    }
+                }
                 guard self.installedBar !== bar else { return }
                 self.installedBar = bar
                 let recognizer = UILongPressGestureRecognizer(
                     target: self, action: #selector(self.handle(_:)))
                 recognizer.minimumPressDuration = 0.45
                 recognizer.allowableMovement = 10
-                recognizer.cancelsTouchesInView = false
+                // 長按成立就取消底下觸控:跳選單前不先切到那一頁。
+                // 滑動放大鏡 allowableMovement 10 擋住,不受影響。
+                recognizer.cancelsTouchesInView = true
                 recognizer.delegate = self
                 bar.addGestureRecognizer(recognizer)
             }
@@ -654,6 +803,7 @@ struct PageSwipeInstaller: UIViewRepresentable {
         var onEnded: (CGFloat, CGFloat, CGFloat) -> Void
         private weak var installedWindow: UIWindow?
         private var startX: CGFloat = 0
+        private var blockedForTouch = false
         init(onChanged: @escaping (CGFloat, CGFloat, CGFloat) -> Void,
              onEnded: @escaping (CGFloat, CGFloat, CGFloat) -> Void) {
             self.onChanged = onChanged
@@ -674,21 +824,100 @@ struct PageSwipeInstaller: UIViewRepresentable {
         @objc private func handle(_ pan: UIPanGestureRecognizer) {
             guard let window = pan.view else { return }
             let location = pan.location(in: window)
-            // 底下快捷列區交給原生放大鏡,不切頁
-            if location.y > window.bounds.height - 110 { return }
             let t = pan.translation(in: window)
             switch pan.state {
             case .began:
                 startX = location.x - t.x
+                let start = CGPoint(x: startX, y: location.y - t.y)
+                blockedForTouch = Self.shouldBlock(
+                    start: start, window: window)
+                // 底下快捷列區交給原生放大鏡,不切頁
+                if start.y > window.bounds.height - 110 {
+                    blockedForTouch = true
+                }
             case .changed:
-                onChanged(t.x, t.y, startX)
+                if !blockedForTouch { onChanged(t.x, t.y, startX) }
             case .ended:
-                onEnded(t.x, t.y, startX)
+                if blockedForTouch {
+                    onEnded(0, 0, startX)
+                } else {
+                    onEnded(t.x, t.y, startX)
+                }
+                blockedForTouch = false
             case .cancelled, .failed:
                 onEnded(0, 0, startX)
+                blockedForTouch = false
             default:
                 break
             }
+        }
+
+        /// 排除區:有 sheet/alert/選單呈現中、推入子頁、
+        /// 起滑點在橫向捲動區(橫向 ScrollView/翻頁/滑桿等)時不切頁。
+        private static func shouldBlock(start: CGPoint,
+                                        window: UIWindow) -> Bool {
+            guard let root = window.rootViewController else { return true }
+            // sheet / fullScreenCover / alert / confirmationDialog:
+            // 呈現者可能是子 hosting controller,整棵樹都要找
+            if hasPresentedController(from: root) { return true }
+            // 推入子頁:看目前可見的導覽堆疊深度
+            if let nav = visibleNavigationController(from: root),
+               nav.viewControllers.count > 1 {
+                return true
+            }
+            // 橫滑區:起滑點往上找祖先檢視
+            var view = window.hitTest(start, with: nil)
+            while let current = view {
+                if current is UISlider || current is UISegmentedControl
+                    || current is UISwitch {
+                    return true
+                }
+                if let scroll = current as? UIScrollView,
+                   !(scroll is UITextView),
+                   scroll.contentSize.width > scroll.bounds.width + 1 {
+                    return true
+                }
+                let name = String(describing: type(of: current))
+                if name.contains("PageView") || name.contains("Paging")
+                    || name.contains("Curl") {
+                    return true
+                }
+                view = current.superview
+            }
+            return false
+        }
+
+        private static func hasPresentedController(
+            from controller: UIViewController
+        ) -> Bool {
+            if let presented = controller.presentedViewController,
+               !presented.isBeingDismissed {
+                return true
+            }
+            return controller.children.contains {
+                hasPresentedController(from: $0)
+            }
+        }
+
+        private static func visibleNavigationController(
+            from controller: UIViewController
+        ) -> UINavigationController? {
+            if let presented = controller.presentedViewController {
+                return visibleNavigationController(from: presented)
+            }
+            if let tab = controller as? UITabBarController,
+               let selected = tab.selectedViewController {
+                return visibleNavigationController(from: selected)
+            }
+            if let nav = controller as? UINavigationController {
+                return nav
+            }
+            for child in controller.children {
+                if let nav = visibleNavigationController(from: child) {
+                    return nav
+                }
+            }
+            return nil
         }
         func gestureRecognizer(
             _ gestureRecognizer: UIGestureRecognizer,
@@ -716,7 +945,7 @@ struct ContentView: View {
     @State private var swipeBubblePosition: CGFloat? = nil
 
     private func goToTab(_ tag: Int) {
-        stackReset[tag, default: 0] += 1
+        // 左右滑切頁保留該頁狀態(推入頁/捲動位置),不重建堆疊。
         selectedTab = tag
     }
 
@@ -727,8 +956,13 @@ struct ContentView: View {
         TabView(selection: Binding(
             get: { selectedTab },
             set: { tag in
-                stackReset[tag, default: 0] += 1
-                selectedTab = tag
+                // 切到別格保留狀態;再點目前這格才回該功能根頁
+                // (主頁點兩下回主頁),不每次切換就清掉推入頁。
+                if tag == selectedTab {
+                    stackReset[tag, default: 0] += 1
+                } else {
+                    selectedTab = tag
+                }
             }
         )) {
             ForEach(shortcutItems, id: \.identity) { item in
@@ -742,6 +976,7 @@ struct ContentView: View {
             }
         }
         .tint(Theme.pink)
+        .scrollIndicators(.hidden)
         .background(Theme.cream.ignoresSafeArea())
         // 頁面左右滑時底下快捷區跟著滑:玻璃泡泡依手指位移
         // 在快捷格之間移動,放開切頁或彈回。原生列的放大鏡
@@ -749,16 +984,34 @@ struct ContentView: View {
         .overlay(alignment: .bottom) {
             if let position = swipeBubblePosition {
                 GeometryReader { geo in
-                    let slot = geo.size.width / 5
+                    // 對齊原生列實際格子中心(量測值);量不到才用
+                    // 扣掉浮動列左右邊距的推算。不疊第二層 material。
+                    let centers = tabSwipeGate.tabButtonCenters
+                    let measured = centers.count >= 5
+                    let lower = min(max(Int(position.rounded(.down)), 0), 4)
+                    let upper = min(lower + 1, 4)
+                    let fraction = position - CGFloat(lower)
+                    let fallbackSlot = (geo.size.width - 40) / 5
+                    let x = measured
+                        ? centers[lower].x
+                            + (centers[upper].x - centers[lower].x) * fraction
+                        : 20 + fallbackSlot * (position + 0.5)
+                    let y = measured ? centers[lower].y
+                        : geo.size.height - 52
+                    let width = measured
+                        ? max(tabSwipeGate.tabButtonSize.width * 0.92, 44)
+                        : fallbackSlot * 0.92
+                    let height = measured
+                        ? max(tabSwipeGate.tabButtonSize.height, 44)
+                        : 56
                     Capsule()
-                        .fill(.ultraThinMaterial)
+                        .fill(Theme.buttonFill.opacity(0.18))
                         .overlay {
-                            Capsule().stroke(Color.white.opacity(0.35),
+                            Capsule().stroke(Theme.buttonFill.opacity(0.45),
                                              lineWidth: 1)
                         }
-                        .frame(width: slot * 0.92, height: 56)
-                        .position(x: slot * (position + 0.5),
-                                  y: geo.size.height - 52)
+                        .frame(width: width, height: height)
+                        .position(x: x, y: y)
                 }
                 .allowsHitTesting(false)
                 .ignoresSafeArea(.container, edges: .bottom)
@@ -898,44 +1151,54 @@ struct ContentView: View {
                                 }
                             }
                         }
-                        HStack(spacing: 12) {
-                            if editingHome {
+                        if editingHome {
+                            // 兩列等寬,不用 fixedSize 硬擠一列
+                            // (窄螢幕/大字級會被擠出畫面)
+                            LazyVGrid(
+                                columns: [GridItem(.flexible()),
+                                          GridItem(.flexible())],
+                                spacing: 12
+                            ) {
                                 Button { showingAddCard = true } label: {
                                     Label("加入", systemImage: "plus.circle.fill")
-                                        .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                                        .lineLimit(1).minimumScaleFactor(0.7)
                                         .font(.subheadline.bold()).foregroundStyle(Theme.pink)
-                                        .padding(.horizontal, 14).padding(.vertical, 12)
+                                        .frame(maxWidth: .infinity, minHeight: 44)
                                         .background(Capsule().fill(Theme.soft.opacity(0.6)))
+                                        .contentShape(Capsule())
                                 }.buttonStyle(.plain)
                                 Button { homeConfig.addSpacer() } label: {
                                     Label("空位", systemImage: "square.dashed")
-                                        .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                                        .lineLimit(1).minimumScaleFactor(0.7)
                                         .font(.subheadline.bold()).foregroundStyle(Theme.pink)
-                                        .padding(.horizontal, 14).padding(.vertical, 12)
+                                        .frame(maxWidth: .infinity, minHeight: 44)
                                         .background(Capsule().fill(Theme.soft.opacity(0.6)))
+                                        .contentShape(Capsule())
                                 }.buttonStyle(.plain)
                                 NavigationLink { HomeEditView() } label: {
                                     Label("設定", systemImage: "slider.horizontal.3")
-                                        .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                                        .lineLimit(1).minimumScaleFactor(0.7)
                                         .font(.subheadline.bold()).foregroundStyle(Theme.pink)
-                                        .padding(.horizontal, 14).padding(.vertical, 12)
+                                        .frame(maxWidth: .infinity, minHeight: 44)
                                         .background(Capsule().fill(Theme.soft.opacity(0.6)))
+                                        .contentShape(Capsule())
                                 }.buttonStyle(.plain)
-                                Spacer(minLength: 0)
                                 Button("完成") { withAnimation { editingHome = false } }
-                                    .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                                    .lineLimit(1).minimumScaleFactor(0.7)
                                     .font(.subheadline.bold()).foregroundStyle(Theme.buttonText)
-                                    .padding(.horizontal, 18).padding(.vertical, 12)
+                                    .frame(maxWidth: .infinity, minHeight: 44)
                                     .background(Capsule().fill(Theme.buttonFill))
+                                    .contentShape(Capsule())
                                     .buttonStyle(.plain)
-                            } else {
+                            }
+                        } else {
+                            HStack(spacing: 12) {
                                 Button { withAnimation { editingHome = true } } label: {
                                     Label("編輯首頁", systemImage: "slider.horizontal.3")
                                         .contentShape(Rectangle())
-                                        .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                                        .lineLimit(1).minimumScaleFactor(0.7)
                                         .font(.subheadline.bold()).foregroundStyle(Theme.pink)
-                                        .frame(width: unit)
-                                        .padding(.vertical, 12)
+                                        .frame(width: unit, minHeight: 44)
                                         .background(Capsule().fill(Theme.soft.opacity(0.6)))
                                 }.buttonStyle(.plain)
                                 Spacer(minLength: 0)
@@ -943,6 +1206,7 @@ struct ContentView: View {
                         }
                     }
                     .padding(.horizontal, 16)
+                    .padding(.top, 10)
                     .padding(.bottom, 24)
                 }
                 .glassScrollEdge()
@@ -996,25 +1260,18 @@ struct ContentView: View {
                         Text("空位")
                             .font(.caption.bold())
                             .foregroundStyle(Theme.muted)
-                    }
-                }
-                .overlay(alignment: .topLeading) {
-                    if editingHome {
-                        Button {
-                            withAnimation { homeConfig.removeCard(id: card.id) }
-                        } label: {
-                            Image(systemName: "minus.circle.fill")
-                                .font(.title3)
-                                .foregroundStyle(Theme.onPink, Theme.nosePink)
-                                .background(Circle().fill(Theme.cream))
-                        }
-                        .buttonStyle(.plain)
-                        .offset(x: -7, y: -7)
-                        .accessibilityLabel("移除空位")
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
                     }
                 }
             if editingHome {
-                return AnyView(spacer.contentShape(Rectangle())
+                // 減號在最上層,點擊不跟拖曳區疊在一起
+                return AnyView(
+                    ZStack(alignment: .topLeading) {
+                        spacer
+                        removeButton(card: card, label: "移除空位")
+                    }
+                    .contentShape(Rectangle())
                     .onDrag {
                         draggingCardID = card.id
                         return NSItemProvider(object: card.id.uuidString as NSString)
@@ -1025,28 +1282,29 @@ struct ContentView: View {
             }
             return AnyView(spacer)
         }
-        let view = HomeFeatureCardView(feature: card.feature, layout: card.layout)
+        let base = HomeFeatureCardView(feature: card.feature, layout: card.layout)
             .frame(width: width)
-            .overlay(alignment: .topLeading) {
-                if editingHome {
-                    Button {
-                        withAnimation { homeConfig.removeCard(id: card.id) }
-                    } label: {
-                        Image(systemName: "minus.circle.fill")
-                            .font(.title3)
-                            .foregroundStyle(Theme.onPink, Theme.nosePink)
-                            .background(Circle().fill(Theme.cream))
-                    }
-                    .buttonStyle(.plain)
-                    .offset(x: -7, y: -7)
-                    .accessibilityLabel("移除\(card.feature.title)")
-                }
-            }
             .modifier(JiggleModifier(active: editingHome,
                                      phase: Double(card.id.uuidString.count)))
         if editingHome {
-            return AnyView(view.contentShape(Rectangle())
-                .onTapGesture { stylingCard = card }
+            // 整卡點按改樣式用透明按鈕鋪底,減號疊在最上層,
+            // 點減號只刪卡,不會同時跳出樣式選單。
+            return AnyView(
+                ZStack(alignment: .topLeading) {
+                    base
+                    Button { stylingCard = card } label: {
+                        Color.clear
+                            .frame(width: width,
+                                   height: card.layout.size == .tiny ? 48
+                                       : (card.layout.size == .xlarge
+                                          ? 204 : 96))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("改\(card.feature.title)卡樣式")
+                    removeButton(card: card,
+                                 label: "移除\(card.feature.title)")
+                }
                 .onDrag {
                     draggingCardID = card.id
                     return NSItemProvider(object: card.id.uuidString as NSString)
@@ -1054,11 +1312,39 @@ struct ContentView: View {
                 .onDrop(of: [.text], delegate: HomeCardDropDelegate(
                     targetID: card.id, store: homeConfig, dragging: $draggingCardID)))
         } else if card.feature == .carrier && card.layout.size == .xlarge {
-            return AnyView(view)
+            // 載具大卡:上半(標題/圖片)點按進載具頁,
+            // 底部「上島計時提醒」按鈕留在連結範圍外,不互相疊觸發。
+            return AnyView(
+                ZStack(alignment: .top) {
+                    base
+                    NavigationLink { destination(for: card.feature) } label: {
+                        Color.clear
+                            .frame(width: width, height: 148)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("進載具條碼")
+                })
         } else {
-            return AnyView(NavigationLink { destination(for: card.feature) } label: { view }
+            return AnyView(NavigationLink { destination(for: card.feature) } label: { base }
                 .buttonStyle(.plain))
         }
+    }
+
+    private func removeButton(card: HomeCardInstance, label: String) -> some View {
+        Button {
+            withAnimation { homeConfig.removeCard(id: card.id) }
+        } label: {
+            Image(systemName: "minus.circle.fill")
+                .font(.title3)
+                .foregroundStyle(Theme.onPink, Theme.nosePink)
+                .background(Circle().fill(Theme.cream))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .offset(x: -15, y: -15)
+        .accessibilityLabel(label)
     }
 
     private var homeRows: [[HomeCardInstance]] {
@@ -1269,7 +1555,9 @@ struct HomeFeatureCardView: View {
                     Label("上島計時提醒", systemImage: "bell.badge")
                         .font(.footnote.bold()).foregroundStyle(Theme.buttonText)
                         .lineLimit(1).minimumScaleFactor(0.8)
-                        .padding(.horizontal, 12).padding(.vertical, 8)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 44)
+                        .contentShape(Capsule())
                         .background(Capsule().fill(Theme.buttonFill))
                 }
                 .buttonStyle(.plain)
@@ -1474,7 +1762,7 @@ struct HomeFeatureCardView: View {
             let balance = monthItems.reduce(0.0) {
                 $0 + ($1.isIncome ? $1.amount : -$1.amount)
             }
-            return ["本月結餘 NT$ \(Int(balance.rounded()))"]
+            return ["本月結餘 NT$ \(NoahMoney.safeInt(balance))"]
         case .shopping:
             let items = decode([ShoppingItem].self, key: "noah.shopping.v1") ?? []
             let pending = items.filter { !$0.isBought }
@@ -1502,7 +1790,7 @@ struct HomeFeatureCardView: View {
             let store = SubscriptionStore.shared
             let active = store.items.filter { !$0.isCancelled }
             if active.isEmpty { return ["還沒有訂閱"] }
-            return ["當月 NT$ \(Int(store.totalProrated(inMonthContaining: Date()).rounded()))"]
+            return ["當月 NT$ \(NoahMoney.safeInt(store.totalProrated(inMonthContaining: Date())))"]
         case .settings:
             return ["首頁、鎖定、備份"]
         }
@@ -1531,7 +1819,12 @@ struct EncryptedBackupFile: Codable {
 }
 
 enum BackupCrypto {
-    static func key(code: String, salt: Data) -> SymmetricKey {
+    static func key(code: String, salt: Data) throws -> SymmetricKey {
+        // 空/過短 salt(壞檔或被竄改)直接報錯,不讓 PBKDF
+        // 拿到 nil baseAddress 或 precondition 閃退。
+        guard (8...64).contains(salt.count), !code.isEmpty else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
         var derived = Data(count: 32)
         let password = Array(code.utf8)
         let status = derived.withUnsafeMutableBytes { derivedBytes in
@@ -1546,16 +1839,22 @@ enum BackupCrypto {
                 )
             }
         }
-        precondition(status == kCCSuccess)
+        guard status == kCCSuccess else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
         return SymmetricKey(data: derived)
     }
 
     static func encrypt(_ data: Data, code: String) throws -> Data {
         var salt = Data(count: 16)
-        salt.withUnsafeMutableBytes { bytes in
-            _ = SecRandomCopyBytes(kSecRandomDefault, 16, bytes.baseAddress!)
+        let randomStatus = salt.withUnsafeMutableBytes { bytes in
+            SecRandomCopyBytes(kSecRandomDefault, 16, bytes.baseAddress!)
         }
-        let sealed = try AES.GCM.seal(data, using: key(code: code, salt: salt))
+        guard randomStatus == errSecSuccess else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        let sealed = try AES.GCM.seal(
+            data, using: try key(code: code, salt: salt))
         guard let combined = sealed.combined else { throw CocoaError(.fileWriteUnknown) }
         return try JSONEncoder().encode(
             EncryptedBackupFile(magic: "NoahArkEncryptedBackupV1", salt: salt, sealed: combined)
@@ -1568,7 +1867,7 @@ enum BackupCrypto {
             throw CocoaError(.fileReadCorruptFile)
         }
         let box = try AES.GCM.SealedBox(combined: envelope.sealed)
-        return try AES.GCM.open(box, using: key(code: code, salt: envelope.salt))
+        return try AES.GCM.open(box, using: try key(code: code, salt: envelope.salt))
     }
 }
 
@@ -1626,8 +1925,13 @@ struct BackupView: View {
         .sheet(isPresented: $showExportCode) {
             codeSheet(title: "設定備份碼", confirm: true) {
                 showExportCode = false
-                exportBackup(code: backupCode)
+                // 等這個 sheet 收完再呈現分享 sheet,
+                // 同一刻連續觸發第二個 sheet 會被系統吞掉。
+                let code = backupCode
                 backupCode = ""; confirmCode = ""
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                    exportBackup(code: code)
+                }
             }
         }
         .sheet(isPresented: $showImportCode) {
@@ -1642,7 +1946,10 @@ struct BackupView: View {
             case .success(let url):
                 pendingImportURL = url
                 backupCode = ""; confirmCode = ""
-                showImportCode = true
+                // fileImporter 收完再跳備份碼 sheet,不連續觸發
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                    showImportCode = true
+                }
             case .failure: status = "匯入失敗"
             }
         }
@@ -2261,13 +2568,14 @@ struct NotesView: View {
                 eventsList
             }
         }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            tabBar
-                .padding(.horizontal)
-                .padding(.vertical, 12)
-        }
-        .creamPage(title: "時光手帳", buttonRow: true)
+        // 按鈕列放導覽列 principal,進 2.2 公分單層玻璃裡,
+        // 不再用 safeAreaInset 把按鈕列推到玻璃下方。
+        .creamPage(title: "時光手帳", buttonRow: true, hideTitle: true)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                tabBar
+                    .frame(width: 252)
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     switch tab {
@@ -2281,6 +2589,8 @@ struct NotesView: View {
                 } label: {
                     Image(systemName: "plus")
                         .foregroundStyle(Theme.pink)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
             }
         }
@@ -2297,8 +2607,17 @@ struct NotesView: View {
             ReminderEditorView(eventKit: eventKit, reminderID: item.value)
         }
         .confirmationDialog("新增什麼？", isPresented: $showingEventKindChoice, titleVisibility: .visible) {
-            Button("新增行程") { showingNewEvent = true }
-            Button("新增倒數紀念") { showingNewMilestone = true }
+            // 選單收完再呈現 sheet,連續觸發會被系統吞掉
+            Button("新增行程") {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                    showingNewEvent = true
+                }
+            }
+            Button("新增倒數紀念") {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                    showingNewMilestone = true
+                }
+            }
             Button("取消", role: .cancel) {}
         }
         .sheet(isPresented: $showingNewEvent) {
@@ -2326,14 +2645,20 @@ struct NotesView: View {
                 } label: {
                     Text(item.rawValue)
                         .font(.footnote.bold())
-                        .foregroundStyle(tab == item ? Theme.buttonText : Theme.pink)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(tab == item ? Theme.buttonFill : Theme.cream)
+                        .foregroundStyle(tab == item ? Theme.buttonText
+                                         : Theme.secondaryText)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(tab == item ? Theme.buttonFill
+                                    : Theme.unselectedFill)
                         .clipShape(Capsule())
                         .overlay {
-                            Capsule().stroke(Theme.pink, lineWidth: 1.5)
+                            Capsule().stroke(tab == item ? Theme.buttonFill
+                                             : Theme.secondaryBorder,
+                                             lineWidth: 1.5)
                         }
+                        .contentShape(Capsule())
                 }
             }
         }
@@ -2360,6 +2685,7 @@ struct NotesView: View {
                         Text(note.title.isEmpty ? "未命名記事" : note.title)
                             .font(.subheadline.bold())
                             .foregroundStyle(Theme.pink)
+                            .lineLimit(2)
                         if !note.body.isEmpty {
                             Text(note.body)
                                 .font(.footnote)
@@ -2377,6 +2703,7 @@ struct NotesView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .scrollIndicators(.hidden)
     }
 
     private var remindersList: some View {
@@ -2395,6 +2722,8 @@ struct NotesView: View {
                                 Image(systemName: reminder.isCompleted ? "checkmark.circle.fill" : "circle")
                                     .font(.headline)
                                     .foregroundStyle(Theme.pink)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
 
@@ -2405,6 +2734,7 @@ struct NotesView: View {
                                     Text(reminder.title ?? "未命名提醒")
                                         .font(.subheadline.bold())
                                         .foregroundStyle(Theme.pink)
+                                        .lineLimit(2)
                                         .strikethrough(reminder.isCompleted, color: Theme.pink)
                                     if let due = reminder.dueDateComponents?.date {
                                         Text(NoahDate.textWithTime(due))
@@ -2436,6 +2766,7 @@ struct NotesView: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
+                .scrollIndicators(.hidden)
                 .refreshable {
                     await eventKit.reload()
                 }
@@ -2516,6 +2847,7 @@ struct NoteEditorView: View {
     @State private var viewingImage: String?
     @State private var showingLinkPrompt = false
     @State private var linkText = ""
+    @State private var linkError = ""
     @State private var showingCalculator = false
 
     private var detectedLinks: [URL] {
@@ -2560,23 +2892,35 @@ struct NoteEditorView: View {
                                         .foregroundStyle(Theme.pink)
                                         .background(Theme.cream)
                                         .clipShape(Circle())
+                                        .frame(width: 44, height: 44)
+                                        .contentShape(Rectangle())
                                 }
-                                .offset(x: 6, y: -6)
+                                .offset(x: 16, y: -16)
+                                .accessibilityLabel("刪除這張圖片")
                             }
                         }
                     }
                     .padding(.vertical, 6)
                 }
+                .scrollIndicators(.hidden)
             }
 
             TextEditor(text: $note.body)
                 .foregroundStyle(Theme.pink)
                 .scrollContentBackground(.hidden)
+                .scrollIndicators(.hidden)
                 .padding(8)
                 .pinkBorderBox()
                 .onChange(of: note.body) { _, newBody in
                     extractPastedLinks(from: newBody)
                 }
+
+            if !linkError.isEmpty {
+                Text(linkError)
+                    .font(.footnote.bold())
+                    .foregroundStyle(Theme.nosePink)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
 
             if !detectedLinks.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
@@ -2601,8 +2945,16 @@ struct NoteEditorView: View {
                 .autocorrectionDisabled()
             Button("插入") {
                 let trimmed = linkText.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmed.isEmpty && !note.linkURLs.contains(trimmed) {
+                let url = URL(string: trimmed)
+                let scheme = url?.scheme?.lowercased()
+                if trimmed.isEmpty || url?.host == nil
+                    || (scheme != "https" && scheme != "http") {
+                    linkError = "連結格式不對，要是 https:// 開頭的完整網址，沒有加入"
+                } else if note.linkURLs.contains(trimmed) {
+                    linkError = "這個連結已經加過了"
+                } else {
                     note.linkURLs.append(trimmed)
+                    linkError = ""
                 }
                 linkText = ""
             }
@@ -2634,10 +2986,12 @@ struct NoteEditorView: View {
         Button(action: action) {
             Label(title, systemImage: systemImage)
                 .font(.footnote.bold())
-                .foregroundStyle(Theme.pink)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
-                .pinkBorderBox()
+                .foregroundStyle(Theme.secondaryText)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .secondaryButtonBox()
+                .contentShape(Rectangle())
         }
     }
 
@@ -2692,6 +3046,7 @@ struct CalculatorView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var expression = ""
     @State private var resultText = ""
+    @State private var calcError = ""
 
     private let rows: [[String]] = [
         ["7", "8", "9", "÷"],
@@ -2713,6 +3068,13 @@ struct CalculatorView: View {
                 Text(resultText.isEmpty ? " " : "= \(resultText)")
                     .font(.headline)
                     .foregroundStyle(Theme.pink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                if !calcError.isEmpty {
+                    Text(calcError)
+                        .font(.footnote.bold())
+                        .foregroundStyle(Theme.nosePink)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
             .padding()
@@ -2726,10 +3088,11 @@ struct CalculatorView: View {
                         } label: {
                             Text(key)
                                 .font(.title3.bold())
-                                .foregroundStyle(Theme.pink)
-                                .frame(maxWidth: .infinity)
+                                .foregroundStyle(Theme.secondaryText)
+                                .frame(maxWidth: .infinity, minHeight: 44)
                                 .padding(.vertical, 16)
-                                .pinkBorderBox()
+                                .secondaryButtonBox()
+                                .contentShape(Rectangle())
                         }
                     }
                 }
@@ -2739,13 +3102,15 @@ struct CalculatorView: View {
                 Button {
                     expression = ""
                     resultText = ""
+                    calcError = ""
                 } label: {
                     Text("清除")
                         .font(.subheadline.bold())
-                        .foregroundStyle(Theme.pink)
-                        .frame(maxWidth: .infinity)
+                        .foregroundStyle(Theme.secondaryText)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                         .padding(.vertical, 14)
-                        .pinkBorderBox()
+                        .secondaryButtonBox()
+                        .contentShape(Rectangle())
                 }
                 Button {
                     calculate()
@@ -2779,10 +3144,11 @@ struct CalculatorView: View {
             } label: {
                 Text("只貼結果")
                     .font(.subheadline.bold())
-                    .foregroundStyle(Theme.pink)
-                    .frame(maxWidth: .infinity)
+                    .foregroundStyle(Theme.secondaryText)
+                    .frame(maxWidth: .infinity, minHeight: 44)
                     .padding(.vertical, 14)
-                    .pinkBorderBox()
+                    .secondaryButtonBox()
+                    .contentShape(Rectangle())
             }
 
             Spacer()
@@ -2798,14 +3164,19 @@ struct CalculatorView: View {
             expression += key
         }
         resultText = ""
+        calcError = ""
     }
 
     private func calculate() {
         var parser = ExpressionParser(expression)
-        guard let number = parser.parse() else {
+        guard let number = parser.parse(), number.isFinite else {
             resultText = ""
+            calcError = expression.isEmpty
+                ? "先輸入算式" : "算式不完整或除以 0，檢查一下再算"
             return
         }
+        calcError = ""
+
         if number == number.rounded() && abs(number) < 1e15 {
             resultText = String(Int(number))
         } else {
@@ -2892,7 +3263,20 @@ struct LinkPreviewData: Equatable {
 }
 
 enum LinkPreviewService {
+    // 多個預覽卡同時 fetch 會並行讀寫 cache,加鎖保護。
     private static var cache: [String: LinkPreviewData] = [:]
+    private static let cacheLock = NSLock()
+    private static func cachedValue(for key: String) -> LinkPreviewData? {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        return cache[key]
+    }
+    private static func storeInCache(_ value: LinkPreviewData, for key: String) {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        if cache.count > 100 { cache.removeAll() }
+        cache[key] = value
+    }
     private static let maxHTMLBytes = 2 * 1024 * 1024
     private static let maxImageBytes = 5 * 1024 * 1024
     private static let maxOEmbedBytes = 512 * 1024
@@ -3129,7 +3513,7 @@ enum LinkPreviewService {
     static func fetch(_ url: URL) async -> LinkPreviewData {
         var result = LinkPreviewData(title: url.host ?? url.absoluteString, imageData: nil)
         guard isAllowed(url) else { return result }
-        if let cached = cache[url.absoluteString] {
+        if let cached = cachedValue(for: url.absoluteString) {
             return cached
         }
 
@@ -3138,7 +3522,7 @@ enum LinkPreviewService {
            host == "instagram.com" || host.hasSuffix(".instagram.com") {
             if let oembed = await fetchInstagramOEmbed(url) {
                 result = oembed
-                cache[url.absoluteString] = result
+                storeInCache(result, for: url.absoluteString)
                 return result
             }
         }
@@ -3157,8 +3541,7 @@ enum LinkPreviewService {
                 result.imageData = await downloadImage(imageURL)
             }
         }
-        if cache.count > 100 { cache.removeAll() }
-        cache[url.absoluteString] = result
+        storeInCache(result, for: url.absoluteString)
         return result
     }
 
@@ -3386,6 +3769,8 @@ struct LinkPreviewCard: View {
                     Text("\(domainName)連結 · \(url.host ?? "")")
                         .font(.caption2)
                         .foregroundStyle(Theme.pink)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                 }
                 Spacer()
             }
@@ -3426,6 +3811,8 @@ struct VaultView: View {
                         } label: {
                             Image(systemName: "key")
                                 .foregroundStyle(Theme.pink)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
                     }
                     if !store.isLoadFailed {
@@ -3434,6 +3821,8 @@ struct VaultView: View {
                         } label: {
                             Image(systemName: "plus")
                                 .foregroundStyle(Theme.pink)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
                     }
                 }
@@ -3466,6 +3855,7 @@ struct VaultView: View {
                         Text(note.title.isEmpty ? "未命名記事" : note.title)
                             .font(.subheadline.bold())
                             .foregroundStyle(Theme.pink)
+                            .lineLimit(2)
                         if !note.body.isEmpty {
                             Text(note.body)
                                 .font(.footnote)
@@ -3483,6 +3873,7 @@ struct VaultView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .scrollIndicators(.hidden)
     }
 
     private func binding(for note: NoteItem) -> Binding<NoteItem> {
@@ -3547,13 +3938,15 @@ struct EventsCalendarView: View {
                                 Text(event.title ?? "未命名行程")
                                     .font(.subheadline.bold())
                                     .foregroundStyle(Theme.pink)
-                                    .lineLimit(1)
+                                    .lineLimit(2)
                                 Spacer()
                                 if !event.isAllDay {
                                     Text("\(Self.timeText(event.startDate))~\(Self.timeText(event.endDate))")
                                         .font(.subheadline.monospacedDigit())
                                         .foregroundStyle(Theme.pink)
                                         .lineLimit(1)
+                                        .minimumScaleFactor(0.7)
+                                        .fixedSize(horizontal: true, vertical: false)
                                 }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -3605,16 +3998,17 @@ struct EventsCalendarView: View {
                         .font(.caption.bold())
                         .foregroundStyle(Theme.buttonText)
                         .padding(.horizontal, 12)
-                        .padding(.vertical, 5)
+                        .frame(minWidth: 44, minHeight: 44)
                         .background(Theme.buttonFill)
                         .clipShape(Capsule())
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
             }
 
             NoahInfiniteCalendar(anchorDay: today,
                                  resetToken: calendarResetToken,
-                                 height: 122) { day in
+                                 height: 140) { day in
                 let isToday = calendar.isDate(day, inSameDayAs: today)
                 let isSelected = calendar.isDate(day, inSameDayAs: selectedDay)
                 let hasEvent = eventKit.events.contains {
@@ -3632,7 +4026,7 @@ struct EventsCalendarView: View {
                             .frame(width: 5, height: 5)
                     }
                     .frame(maxWidth: .infinity)
-                    .frame(height: 34)
+                    .frame(height: 44)
                     .background(isToday ? Theme.buttonFill : Theme.cream)
                     .clipShape(Circle())
                     .overlay {
@@ -3685,17 +4079,22 @@ struct BilingualDateTimePicker: View {
             HStack(spacing: 8) {
                 Text(title)
                     .font(.footnote.bold())
-                    .foregroundStyle(Theme.pink)
+                    .foregroundStyle(Theme.secondaryText)
                     .lineLimit(1)
-                Spacer()
+                    .minimumScaleFactor(0.7)
+                    .layoutPriority(1)
+                Spacer(minLength: 4)
                 Text(compactEventFormat ? compactText : (showsTime ? "\(dateText)  \(timeText)" : dateText))
                     .font(.footnote.monospacedDigit())
-                    .foregroundStyle(Theme.pink)
+                    .foregroundStyle(Theme.secondaryText)
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)
+                    .truncationMode(.tail)
             }
             .padding()
-            .pinkBorderBox()
+            .frame(minHeight: 44)
+            .secondaryButtonBox()
+            .contentShape(Rectangle())
         }
         .sheet(isPresented: $showingPicker) {
             BilingualDateTimeSheet(date: $date, showsTime: showsTime)
@@ -3797,15 +4196,21 @@ struct BilingualDateTimeSheet: View {
                     calendarResetToken += 1
                 } label: {
                     Image(systemName: "chevron.left").foregroundStyle(Theme.pink)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
-                .padding(.horizontal, 10)
+                .buttonStyle(.plain)
+                .accessibilityLabel("上個月")
                 Button {
                     displayedMonth = calendar.date(byAdding: .month, value: 1, to: displayedMonth) ?? displayedMonth
                     calendarResetToken += 1
                 } label: {
                     Image(systemName: "chevron.right").foregroundStyle(Theme.pink)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
-                .padding(.horizontal, 10)
+                .buttonStyle(.plain)
+                .accessibilityLabel("下個月")
             }
 
             if showingMonthYearWheels {
@@ -3840,7 +4245,8 @@ struct BilingualDateTimeSheet: View {
                 NoahInfiniteCalendar(
                     anchorDay: displayedMonth,
                     resetToken: calendarResetToken,
-                    height: 122,
+                    height: 140,
+                    embeddedInPageScroll: true,
                     weekdayLabels: ["Mon", "Tue", "Wed", "Thu",
                                     "Fri", "Sat", "Sun"]) { day in
                     let isPicked = calendar.isDate(day, inSameDayAs: pickedDay)
@@ -3852,7 +4258,7 @@ struct BilingualDateTimeSheet: View {
                             .font(.subheadline)
                             .foregroundStyle(isPicked ? Theme.buttonText : Theme.pink)
                             .frame(maxWidth: .infinity)
-                            .frame(height: 36)
+                            .frame(height: 44)
                             .background(isPicked ? Theme.buttonFill : Theme.cream)
                             .clipShape(Circle())
                             .overlay {
@@ -3903,6 +4309,8 @@ struct ReminderEditorView: View {
     @State private var notes = ""
     @State private var hasDue = false
     @State private var dueDate = Date().addingTimeInterval(60 * 60)
+    @State private var saveError = ""
+
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -3916,10 +4324,11 @@ struct ReminderEditorView: View {
                 .pinkBorderBox()
 
             Toggle("設定時間", isOn: $hasDue)
-                .foregroundStyle(Theme.pink)
+                .foregroundStyle(Theme.secondaryText)
                 .tint(Theme.pink)
                 .padding()
-                .pinkBorderBox()
+                .frame(minHeight: 44)
+                .secondaryButtonBox()
 
             if hasDue {
                 BilingualDateTimePicker(title: "時間", date: $dueDate)
@@ -3928,15 +4337,29 @@ struct ReminderEditorView: View {
             TextEditor(text: $notes)
                 .foregroundStyle(Theme.pink)
                 .scrollContentBackground(.hidden)
+                .scrollIndicators(.hidden)
                 .padding(8)
                 .frame(minHeight: 120)
                 .pinkBorderBox()
 
+            if !saveError.isEmpty {
+                Text(saveError)
+                    .font(.footnote.bold())
+                    .foregroundStyle(Theme.nosePink)
+            }
+
             Button {
+                let trimmed = title.trimmingCharacters(
+                    in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else {
+                    saveError = "提醒標題不能空白，先寫要提醒什麼"
+                    return
+                }
+                saveError = ""
                 Task {
                     await eventKit.saveReminder(
                         id: reminderID,
-                        title: title.isEmpty ? "未命名提醒" : title,
+                        title: trimmed,
                         notes: notes,
                         hasDue: hasDue,
                         dueDate: dueDate
@@ -3956,10 +4379,11 @@ struct ReminderEditorView: View {
                 } label: {
                     Text("刪除這則提醒")
                         .font(.subheadline.bold())
-                        .foregroundStyle(Theme.pink)
-                        .frame(maxWidth: .infinity)
+                        .foregroundStyle(Theme.secondaryText)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                         .padding(.vertical, 14)
-                        .pinkBorderBox()
+                        .secondaryButtonBox()
+                        .contentShape(Rectangle())
                 }
             }
 
@@ -4021,6 +4445,7 @@ struct EventEditorView: View {
     @State private var start = Date().addingTimeInterval(60 * 60)
     @State private var end = Date().addingTimeInterval(2 * 60 * 60)
     @State private var isAllDay = false
+    @State private var saveError = ""
 
     private let alarmOptions: [(String, Int?)] = [
         ("不通知", nil), ("開始時", 0), ("5 分鐘前", 5), ("15 分鐘前", 15),
@@ -4040,10 +4465,11 @@ struct EventEditorView: View {
                     .pinkBorderBox()
 
                 Toggle("整天", isOn: $isAllDay)
-                    .foregroundStyle(Theme.pink)
+                    .foregroundStyle(Theme.secondaryText)
                     .tint(Theme.pink)
                     .padding()
-                    .pinkBorderBox()
+                    .frame(minHeight: 44)
+                    .secondaryButtonBox()
 
                 BilingualDateTimePicker(title: "開始", date: $start, showsTime: !isAllDay, compactEventFormat: true)
 
@@ -4065,13 +4491,17 @@ struct EventEditorView: View {
                                 Text(result.title)
                                     .font(.subheadline.bold())
                                     .foregroundStyle(Theme.pink)
+                                    .lineLimit(2)
                                 if !result.subtitle.isEmpty {
                                     Text(result.subtitle)
                                         .font(.footnote)
                                         .foregroundStyle(Theme.pink)
+                                        .lineLimit(2)
                                 }
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: .infinity, minHeight: 44,
+                                   alignment: .leading)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
@@ -4083,6 +4513,10 @@ struct EventEditorView: View {
                             Label("在 Google 地圖開啟", systemImage: "map")
                                 .font(.subheadline.bold())
                                 .foregroundStyle(Theme.pink)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
                         }
                     }
 
@@ -4102,11 +4536,33 @@ struct EventEditorView: View {
                 .padding()
                 .pinkBorderBox()
 
+                if !saveError.isEmpty {
+                    Text(saveError)
+                        .font(.footnote.bold())
+                        .foregroundStyle(Theme.nosePink)
+                }
+
                 Button {
+                    let trimmed = title.trimmingCharacters(
+                        in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else {
+                        saveError = "行程標題不能空白，先寫行程名稱"
+                        return
+                    }
+                    // 整天行程同日結束是正常用法,只擋結束日早於開始日
+                    let endValid = isAllDay
+                        ? Calendar.current.startOfDay(for: end)
+                            >= Calendar.current.startOfDay(for: start)
+                        : end > start
+                    guard endValid else {
+                        saveError = "結束時間要比開始時間晚，檢查一下時間"
+                        return
+                    }
+                    saveError = ""
                     Task {
                         await eventKit.saveEvent(
                             id: eventID,
-                            title: title.isEmpty ? "未命名行程" : title,
+                            title: trimmed,
                             location: location,
                             coordinate: coordinate,
                             alarmMinutes: alarmMinutes,
@@ -4129,10 +4585,11 @@ struct EventEditorView: View {
                     } label: {
                         Text("刪除這則行程")
                             .font(.subheadline.bold())
-                            .foregroundStyle(Theme.pink)
-                            .frame(maxWidth: .infinity)
+                            .foregroundStyle(Theme.secondaryText)
+                            .frame(maxWidth: .infinity, minHeight: 44)
                             .padding(.vertical, 14)
-                            .pinkBorderBox()
+                            .secondaryButtonBox()
+                            .contentShape(Rectangle())
                     }
                 }
             }
@@ -4267,6 +4724,8 @@ struct PINStore {
     }
 
     static func derive(_ pin: String, salt: Data) -> Data {
+        // 空 salt 不送 PBKDF(呼叫端已驗 16 bytes,這裡再擋一次)
+        guard !salt.isEmpty, !pin.isEmpty else { return Data(count: 32) }
         var derived = Data(count: 32)
         let password = Array(pin.utf8)
         _ = derived.withUnsafeMutableBytes { d in
@@ -4642,7 +5101,10 @@ struct DiaryView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.cream.ignoresSafeArea())
-        .creamPage(title: "今日片段", buttonRow: true)
+        // 開書時月曆/內頁按鈕列進玻璃 principal,標題先讓位;
+        // 書櫃時顯示標題。玻璃一律 2.2 公分單層。
+        .creamPage(title: "今日片段", buttonRow: selectedBook != nil,
+                   hideTitle: selectedBook != nil)
         .navigationBarBackButtonHidden(selectedBook != nil)
         .toolbar {
             if selectedBook == nil && lockStore.hasPIN(for: .diary) {
@@ -4652,6 +5114,8 @@ struct DiaryView: View {
                     } label: {
                         Image(systemName: "key")
                             .foregroundStyle(Theme.pink)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                 }
             }
@@ -4832,22 +5296,19 @@ struct DiaryBookView: View {
                     Label("書櫃", systemImage: "chevron.left")
                         .font(.subheadline.bold())
                         .foregroundStyle(Theme.pink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 Spacer()
                 Text(book.fullTitle)
                     .font(.subheadline.bold())
                     .foregroundStyle(Theme.pink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                 Spacer()
                 Color.clear.frame(width: 60, height: 1)
-            }
-
-            HStack(spacing: 12) {
-                modeButton(title: "月曆", isSelected: showingCalendar) {
-                    showingCalendar = true
-                }
-                modeButton(title: "內頁", isSelected: !showingCalendar) {
-                    showingCalendar = false
-                }
             }
 
             if showingCalendar {
@@ -4860,20 +5321,38 @@ struct DiaryBookView: View {
         }
         .padding(.horizontal)
         .padding(.top, 8)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                HStack(spacing: 8) {
+                    modeButton(title: "月曆", isSelected: showingCalendar) {
+                        showingCalendar = true
+                    }
+                    modeButton(title: "內頁", isSelected: !showingCalendar) {
+                        showingCalendar = false
+                    }
+                }
+                .frame(width: 176)
+            }
+        }
     }
 
     private func modeButton(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
                 .font(.subheadline.bold())
-                .foregroundStyle(isSelected ? Theme.buttonText : Theme.pink)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
-                .background(isSelected ? Theme.buttonFill : Theme.cream)
+                .foregroundStyle(isSelected ? Theme.buttonText
+                                 : Theme.secondaryText)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(isSelected ? Theme.buttonFill
+                            : Theme.unselectedFill)
                 .clipShape(Capsule())
                 .overlay {
-                    Capsule().stroke(Theme.pink, lineWidth: 1.5)
+                    Capsule().stroke(isSelected ? Theme.buttonFill
+                                     : Theme.secondaryBorder, lineWidth: 1.5)
                 }
+                .contentShape(Capsule())
         }
     }
 }
@@ -4907,7 +5386,7 @@ struct DiaryCalendarView: View {
                         .frame(width: 5, height: 5)
                 }
                 .frame(maxWidth: .infinity)
-                .frame(height: 36)
+                .frame(height: 44)
                 .background(isToday ? Theme.buttonFill : Theme.cream)
                 .clipShape(Circle())
                 .overlay {
@@ -5260,15 +5739,17 @@ struct MilestoneCalendarSettingsView: View {
         Button(action: action) {
             HStack {
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(Theme.pink)
+                    .foregroundStyle(Theme.secondaryText)
                 Text(title)
                     .font(.subheadline)
-                    .foregroundStyle(Theme.pink)
+                    .foregroundStyle(Theme.secondaryText)
                     .multilineTextAlignment(.leading)
                 Spacer()
             }
             .padding()
-            .pinkBorderBox()
+            .frame(minHeight: 44)
+            .secondaryButtonBox()
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -5459,7 +5940,11 @@ struct MilestoneSectionView: View {
                 } label: {
                     Image(systemName: "plus.circle.fill")
                         .foregroundStyle(Theme.pink)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("新增倒數紀念")
             }
             if store.items.isEmpty {
                 Text("點右上角 + 新增，例如生日、美甲、繳費日")
@@ -5489,31 +5974,43 @@ struct MilestoneSectionView: View {
 
     private func card(_ item: MilestoneItem) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                if let imageFile = item.imageFile {
-                    DiaryImageThumbnail(file: imageFile)
-                        .frame(width: 36, height: 36)
-                        .clipShape(Circle())
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(item.name)
-                        .font(.subheadline.bold())
+            // 上半整區點按編輯;「今天記錄」是獨立按鈕,
+            // 不再用整卡 onTapGesture 疊內層按鈕互相觸發。
+            Button {
+                editingItem = item
+            } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        if let imageFile = item.imageFile {
+                            DiaryImageThumbnail(file: imageFile)
+                                .frame(width: 36, height: 36)
+                                .clipShape(Circle())
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.name)
+                                .font(.subheadline.bold())
+                                .foregroundStyle(Theme.pink)
+                                .lineLimit(2)
+                            Text(item.hasTime ? item.dateText
+                                 : (item.isCountdown ? "倒數日" : item.dateText))
+                                .font(.caption2)
+                                .foregroundStyle(Theme.pink)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    Text(item.displayText(on: day))
+                        .font(.headline.bold())
                         .foregroundStyle(Theme.pink)
-                        .lineLimit(1)
-                    Text(item.hasTime ? item.dateText
-                         : (item.isCountdown ? "倒數日" : item.dateText))
-                        .font(.caption2)
-                        .foregroundStyle(Theme.pink)
-                        .lineLimit(1)
+                        .lineLimit(2)
                         .minimumScaleFactor(0.7)
                 }
-                Spacer()
+                .frame(maxWidth: .infinity, minHeight: 44,
+                       alignment: .leading)
+                .contentShape(Rectangle())
             }
-            Text(item.displayText(on: day))
-                .font(.headline.bold())
-                .foregroundStyle(Theme.pink)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
+            .buttonStyle(.plain)
             if !item.isCountdown {
                 Button {
                     store.recordToday(item, on: day)
@@ -5521,20 +6018,19 @@ struct MilestoneSectionView: View {
                     Text("今天記錄")
                         .font(.caption.bold())
                         .foregroundStyle(Theme.buttonText)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 6)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                         .background(Theme.buttonFill)
                         .clipShape(Capsule())
+                        .contentShape(Capsule())
                 }
+                .buttonStyle(.plain)
             }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .pinkBorderBox()
-        .contentShape(Rectangle())
-        .onTapGesture {
-            editingItem = item
-        }
     }
 }
 
@@ -5550,6 +6046,8 @@ struct MilestoneEditorView: View {
     @State private var hasTime = false
     @State private var imageFile: String?
     @State private var showingPhotoPicker = false
+    @State private var saveError = ""
+
 
     var body: some View {
         ScrollView {
@@ -5572,10 +6070,11 @@ struct MilestoneEditorView: View {
 
                 Toggle("加時間", isOn: $hasTime)
                     .font(.subheadline.bold())
-                    .foregroundStyle(Theme.pink)
+                    .foregroundStyle(Theme.secondaryText)
                     .tint(Theme.pink)
                     .padding()
-                    .pinkBorderBox()
+                    .frame(minHeight: 44)
+                    .secondaryButtonBox()
 
                 BilingualDateTimePicker(
                     title: isCountdown ? "第一次日期" : "開始日期",
@@ -5610,15 +6109,31 @@ struct MilestoneEditorView: View {
                 } label: {
                     Label(imageFile == nil ? "加入照片(可不加)" : "換照片", systemImage: "photo")
                         .font(.subheadline.bold())
-                        .foregroundStyle(Theme.pink)
-                        .frame(maxWidth: .infinity)
+                        .foregroundStyle(Theme.secondaryText)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                         .padding(.vertical, 12)
-                        .pinkBorderBox()
+                        .secondaryButtonBox()
+                        .contentShape(Rectangle())
+                }
+
+                if !saveError.isEmpty {
+                    Text(saveError)
+                        .font(.footnote.bold())
+                        .foregroundStyle(Theme.nosePink)
                 }
 
                 Button {
+                    let trimmed = name.trimmingCharacters(
+                        in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else {
+                        saveError = "名稱不能空白，先寫紀念日名稱"
+                        return
+                    }
+                    saveError = ""
                     var saved = item ?? MilestoneItem(name: "", date: date, isCountdown: isCountdown)
-                    saved.name = name.isEmpty ? "未命名" : name
+                    saved.name = trimmed
                     saved.date = hasTime ? date
                         : Calendar.current.startOfDay(for: date)
                     saved.hasTime = hasTime
@@ -5639,10 +6154,11 @@ struct MilestoneEditorView: View {
                     } label: {
                         Text("刪除")
                             .font(.subheadline.bold())
-                            .foregroundStyle(Theme.pink)
-                            .frame(maxWidth: .infinity)
+                            .foregroundStyle(Theme.secondaryText)
+                            .frame(maxWidth: .infinity, minHeight: 44)
                             .padding(.vertical, 14)
-                            .pinkBorderBox()
+                            .secondaryButtonBox()
+                            .contentShape(Rectangle())
                     }
                 }
             }
@@ -5743,8 +6259,11 @@ struct DiaryPageView: View {
                                             .foregroundStyle(Theme.pink)
                                             .background(Theme.cream)
                                             .clipShape(Circle())
+                                            .frame(width: 44, height: 44)
+                                            .contentShape(Rectangle())
                                     }
-                                    .offset(x: 6, y: -6)
+                                    .offset(x: 16, y: -16)
+                                    .accessibilityLabel("刪除這張圖片")
                                 }
                             }
                         }
@@ -5759,6 +6278,7 @@ struct DiaryPageView: View {
                         .font(.system(size: fontSize))
                         .foregroundStyle(Theme.pink)
                         .scrollContentBackground(.hidden)
+                        .scrollIndicators(.hidden)
                         .padding(.horizontal, 13)
                         .padding(.vertical, 8)
                         .pinkBorderBox()
@@ -5770,17 +6290,23 @@ struct DiaryPageView: View {
                 } label: {
                     Label("加入照片", systemImage: "photo.badge.plus")
                         .font(.subheadline.bold())
-                        .foregroundStyle(Theme.pink)
-                        .frame(maxWidth: .infinity)
+                        .foregroundStyle(Theme.secondaryText)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .frame(maxWidth: .infinity, minHeight: 44)
                         .padding(.vertical, 12)
-                        .pinkBorderBox()
+                        .secondaryButtonBox()
+                        .contentShape(Rectangle())
                 }
 
                 MilestoneSectionView(day: day)
             }
             .padding(.vertical, 8)
-            .padding(.horizontal, 2)
+            .padding(.leading, 2)
+            // 右邊多留:翻頁捲邊與捲動區不貼著文字
+            .padding(.trailing, 14)
         }
+        .scrollIndicators(.hidden)
         .sheet(isPresented: $showingPhotoPicker) {
             DiaryPhotoPicker { picked in
                 addPickedPhotos(picked)
@@ -6312,6 +6838,8 @@ struct ExpenseView: View {
                     Button("全部") { selectedDay = nil }
                         .font(.caption.bold())
                         .foregroundStyle(Theme.pink)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                         .buttonStyle(.plain)
                 }
                 Button {
@@ -6323,15 +6851,19 @@ struct ExpenseView: View {
                         .font(.caption.bold())
                         .foregroundStyle(Theme.buttonText)
                         .padding(.horizontal, 12)
-                        .padding(.vertical, 5)
+                        .frame(minWidth: 44, minHeight: 44)
                         .background(Theme.buttonFill)
                         .clipShape(Capsule())
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
             }
+            // 日曆嵌在整頁 List 裡:內層不自己捲(巢狀同方向捲動
+            // 會卡住整頁),用日曆右上上下鈕換週。
             NoahInfiniteCalendar(anchorDay: today,
                                  resetToken: calendarResetToken,
-                                 height: 122) { day in
+                                 height: 140,
+                                 embeddedInPageScroll: true) { day in
                 let isToday = calendar.isDate(day, inSameDayAs: today)
                 let isSelected = selectedDay.map {
                     calendar.isDate(day, inSameDayAs: $0)
@@ -6363,7 +6895,7 @@ struct ExpenseView: View {
                         .frame(height: 5)
                     }
                     .frame(maxWidth: .infinity)
-                    .frame(height: 34)
+                    .frame(height: 44)
                     .background(isToday ? Theme.buttonFill : Theme.cream)
                     .clipShape(Circle())
                     .overlay {
@@ -6399,8 +6931,9 @@ struct ExpenseView: View {
     private func expenseActionLabel(title: String,
                                     systemImage: String) -> some View {
         Label(title, systemImage: systemImage)
-            .lineLimit(1)
+            .lineLimit(2)
             .minimumScaleFactor(0.7)
+            .multilineTextAlignment(.center)
             .font(.subheadline.bold())
             .foregroundStyle(Color.white)
             .frame(maxWidth: .infinity)
@@ -6468,14 +7001,20 @@ struct ExpenseView: View {
                                 Text(item.category + (item.note.isEmpty ? "" : " · \(item.note)"))
                                     .font(.subheadline.bold())
                                     .foregroundStyle(Theme.pink)
+                                    .lineLimit(2)
                                 Text(NoahDate.textWithTime(item.date, seconds: true))
                                     .font(.footnote)
                                     .foregroundStyle(Theme.pink)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
                             }
-                            Spacer()
+                            Spacer(minLength: 8)
                             Text("\(item.isIncome ? "+" : "-")\(formatAmount(item.amount))")
                                 .font(.subheadline.bold())
                                 .foregroundStyle(Theme.pink)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.6)
+                                .layoutPriority(1)
                         }
                     }
                     .buttonStyle(.plain)
@@ -6489,6 +7028,7 @@ struct ExpenseView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .scrollIndicators(.hidden)
         .creamPage(title: "天天記帳")
         .navigationDestination(item: $destination) { dest in
             switch dest {
@@ -6512,6 +7052,8 @@ struct ExpenseView: View {
                     showingEditor = true
                 } label: {
                     Image(systemName: "plus").foregroundStyle(Theme.pink)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
             }
         }
@@ -6534,9 +7076,13 @@ struct ExpenseView: View {
             Text(title)
                 .font(.caption2)
                 .foregroundStyle(Theme.muted)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
             Text(formatAmount(amount))
                 .font(.subheadline.bold())
                 .foregroundStyle(Theme.text)
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 12)
@@ -6549,9 +7095,7 @@ struct ExpenseView: View {
     }
 
     private func formatAmount(_ amount: Double) -> String {
-        amount == amount.rounded()
-            ? String(Int(amount))
-            : String(format: "%.2f", amount)
+        NoahMoney.text(amount)
     }
 }
 
@@ -6565,6 +7109,7 @@ struct ExpenseEditorView: View {
     @State private var category: String
     @State private var note: String
     @State private var date: Date
+    @State private var saveError = ""
 
     private let categories = ["餐飲", "交通", "購物", "娛樂", "醫療", "居住", "薪水", "其他"]
 
@@ -6572,7 +7117,7 @@ struct ExpenseEditorView: View {
         self.item = item
         self.onSave = onSave
         _amountText = State(initialValue: item.map {
-            $0.amount == $0.amount.rounded() ? String(Int($0.amount)) : String($0.amount)
+            NoahMoney.text($0.amount)
         } ?? "")
         _isIncome = State(initialValue: item?.isIncome ?? false)
         _category = State(initialValue: item?.category ?? "餐飲")
@@ -6605,16 +7150,21 @@ struct ExpenseEditorView: View {
                         } label: {
                             Text(name)
                                 .font(.footnote.bold())
-                                .foregroundStyle(category == name ? Color.white : Theme.text)
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 10)
-                                .background(category == name ? Theme.hex(0x7A563E) : Theme.card)
+                                .foregroundStyle(category == name ? Color.white
+                                                 : Theme.secondaryText)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .background(category == name ? Theme.hex(0x7A563E)
+                                            : Theme.unselectedFill)
                                 .clipShape(Capsule())
                                 .overlay {
                                     Capsule().stroke(category == name
                                                      ? Theme.hex(0x7A563E)
-                                                     : Theme.soft, lineWidth: 1)
+                                                     : Theme.secondaryBorder,
+                                                     lineWidth: 1)
                                 }
+                                .contentShape(Capsule())
                         }
                     }
                 }
@@ -6626,8 +7176,19 @@ struct ExpenseEditorView: View {
 
                 BilingualDateTimePicker(title: "日期", date: $date)
 
+                if !saveError.isEmpty {
+                    Text(saveError)
+                        .font(.footnote.bold())
+                        .foregroundStyle(Theme.nosePink)
+                }
+
                 Button {
-                    guard let amount = Double(amountText), amount > 0 else { return }
+                    guard let amount = NoahMoney.parse(amountText) else {
+                        saveError = "金額要填大於 0 的數字，上限 999,999,999,999"
+                        return
+                    }
+                    saveError = ""
+
                     var saved = item ?? ExpenseItem(
                         amount: amount, isIncome: isIncome, category: category, note: note
                     )
@@ -6653,15 +7214,18 @@ struct ExpenseEditorView: View {
         Button(action: action) {
             Text(title)
                 .font(.subheadline.bold())
-                .foregroundStyle(selected ? Color.white : Theme.text)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 9)
-                .background(selected ? Theme.hex(0x7A563E) : Theme.card)
+                .foregroundStyle(selected ? Color.white : Theme.secondaryText)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(selected ? Theme.hex(0x7A563E)
+                            : Theme.unselectedFill)
                 .clipShape(Capsule())
                 .overlay {
                     Capsule().stroke(selected ? Theme.hex(0x7A563E)
-                                     : Theme.soft, lineWidth: 1)
+                                     : Theme.secondaryBorder, lineWidth: 1)
                 }
+                .contentShape(Capsule())
         }
     }
 }
@@ -6726,6 +7290,7 @@ struct ShoppingListView: View {
     @State private var newQuantity = ""
     @State private var selectedCategory = "消耗品"
     @State private var selectedRepeat = "不重複"
+    @State private var addError = ""
 
     private let categories = ["消耗品", "耐用品", "貴重品", "租賃品"]
     private let repeatOptions = ["不重複", "天", "週", "雙週", "月", "季", "年"]
@@ -6746,12 +7311,14 @@ struct ShoppingListView: View {
                     } label: {
                         Text(category)
                             .font(.footnote.bold())
-                            .foregroundStyle(selectedCategory == category ? Theme.buttonText : Theme.pink)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                            .background(selectedCategory == category ? Theme.buttonFill : Theme.cream)
+                            .foregroundStyle(selectedCategory == category ? Theme.buttonText : Theme.secondaryText)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(selectedCategory == category ? Theme.buttonFill : Theme.unselectedFill)
                             .clipShape(Capsule())
-                            .overlay { Capsule().stroke(Theme.pink, lineWidth: 1.5) }
+                            .overlay { Capsule().stroke(selectedCategory == category ? Theme.buttonFill : Theme.secondaryBorder, lineWidth: 1.5) }
+                            .contentShape(Capsule())
                     }
                 }
             }
@@ -6792,20 +7359,33 @@ struct ShoppingListView: View {
                         } label: {
                             Text(option == "不重複" ? option : "每\(option)")
                                 .font(.footnote.bold())
-                                .foregroundStyle(selectedRepeat == option ? Theme.buttonText : Theme.pink)
+                                .foregroundStyle(selectedRepeat == option ? Theme.buttonText : Theme.secondaryText)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
                                 .padding(.horizontal, 14)
-                                .padding(.vertical, 8)
-                                .background(selectedRepeat == option ? Theme.buttonFill : Theme.cream)
+                                .frame(minHeight: 44)
+                                .background(selectedRepeat == option ? Theme.buttonFill : Theme.unselectedFill)
                                 .clipShape(Capsule())
-                                .overlay { Capsule().stroke(Theme.pink, lineWidth: 1.5) }
+                                .overlay { Capsule().stroke(selectedRepeat == option ? Theme.buttonFill : Theme.secondaryBorder, lineWidth: 1.5) }
+                                .contentShape(Capsule())
                         }
                     }
                 }
                 .padding(.horizontal)
             }
-            .padding(.bottom, 12)
+            .padding(.bottom, addError.isEmpty ? 12 : 4)
+            if !addError.isEmpty {
+                Text(addError)
+                    .font(.footnote.bold())
+                    .foregroundStyle(Theme.nosePink)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal)
+                    .padding(.bottom, 12)
+            }
         }
-        .background { GlassBarBackground() }
+        // 表頭實色底:玻璃只有最上方 2.2 公分單層,
+        // 表頭不再疊第二層玻璃。
+        .background(Theme.cream)
     }
 
     var body: some View {
@@ -6827,12 +7407,15 @@ struct ShoppingListView: View {
                                 Image(systemName: item.isBought ? "checkmark.circle.fill" : "circle")
                                     .font(.headline)
                                     .foregroundStyle(Theme.pink)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(item.name)
                                     .font(.subheadline.bold())
                                     .foregroundStyle(Theme.pink)
+                                    .lineLimit(2)
                                     .strikethrough(item.isBought, color: Theme.pink)
                                 if item.repeatFrequency != "不重複" {
                                     Text(repeatText(item))
@@ -6844,6 +7427,9 @@ struct ShoppingListView: View {
                             if !item.quantity.isEmpty {
                                 Text(item.quantity)
                                     .foregroundStyle(Theme.pink)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
+                                    .layoutPriority(1)
                             }
                         }
                         .listRowBackground(Theme.cream)
@@ -6855,6 +7441,7 @@ struct ShoppingListView: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
+                .scrollIndicators(.hidden)
 
                 if sorted.contains(where: \.isBought) {
                     Button {
@@ -6862,10 +7449,11 @@ struct ShoppingListView: View {
                     } label: {
                         Text("清除已買的")
                             .font(.subheadline.bold())
-                            .foregroundStyle(Theme.pink)
-                            .frame(maxWidth: .infinity)
+                            .foregroundStyle(Theme.secondaryText)
+                            .frame(maxWidth: .infinity, minHeight: 44)
                             .padding(.vertical, 12)
-                            .pinkBorderBox()
+                            .secondaryButtonBox()
+                            .contentShape(Rectangle())
                     }
                     .padding(.horizontal)
                     .padding(.bottom, 12)
@@ -6883,7 +7471,12 @@ struct ShoppingListView: View {
 
     private func addItem() {
         let name = newName.trimmingCharacters(in: .whitespaces)
-        guard !name.isEmpty else { return }
+        guard !name.isEmpty else {
+            addError = "先寫要買什麼，再按 + 加入"
+            return
+        }
+        addError = ""
+
         store.items.append(ShoppingItem(
             name: name,
             quantity: newQuantity.trimmingCharacters(in: .whitespaces),
@@ -6999,6 +7592,7 @@ struct InventoryView: View {
                                         Text(item.name)
                                             .font(.subheadline.bold())
                                             .foregroundStyle(Theme.pink)
+                                            .lineLimit(2)
                                         if item.quantity <= item.lowThreshold {
                                             Text("快沒了")
                                                 .font(.caption2.bold())
@@ -7025,12 +7619,16 @@ struct InventoryView: View {
                                 Image(systemName: "minus.circle")
                                     .font(.headline)
                                     .foregroundStyle(Theme.pink)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
 
                             Text("\(item.quantity)\(item.unit)")
                                 .font(.subheadline.bold())
                                 .foregroundStyle(Theme.pink)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.6)
                                 .frame(minWidth: 52)
 
                             Button {
@@ -7039,6 +7637,8 @@ struct InventoryView: View {
                                 Image(systemName: "plus.circle")
                                     .font(.headline)
                                     .foregroundStyle(Theme.pink)
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                         }
@@ -7050,6 +7650,7 @@ struct InventoryView: View {
                 }
                 .listStyle(.plain)
                 .scrollContentBackground(.hidden)
+                .scrollIndicators(.hidden)
                 .background(Theme.cream)
             }
         }
@@ -7062,6 +7663,8 @@ struct InventoryView: View {
                     showingEditor = true
                 } label: {
                     Image(systemName: "plus").foregroundStyle(Theme.pink)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
             }
         }
@@ -7095,6 +7698,7 @@ struct InventoryEditorView: View {
     @State private var thresholdText: String
     @State private var hasExpiry: Bool
     @State private var expiryDate: Date
+    @State private var saveError = ""
 
     init(item: InventoryItem?, onSave: @escaping (InventoryItem) -> Void) {
         self.item = item
@@ -7146,25 +7750,51 @@ struct InventoryEditorView: View {
                 }
 
                 Toggle("有到期日", isOn: $hasExpiry)
-                    .foregroundStyle(Theme.pink)
+                    .foregroundStyle(Theme.secondaryText)
                     .tint(Theme.pink)
                     .padding()
-                    .pinkBorderBox()
+                    .frame(minHeight: 44)
+                    .secondaryButtonBox()
 
                 if hasExpiry {
                     BilingualDateTimePicker(title: "到期日", date: $expiryDate, showsTime: false)
                 }
 
+                if !saveError.isEmpty {
+                    Text(saveError)
+                        .font(.footnote.bold())
+                        .foregroundStyle(Theme.nosePink)
+                }
+
                 Button {
                     let trimmed = name.trimmingCharacters(in: .whitespaces)
-                    guard !trimmed.isEmpty else { return }
+                    guard !trimmed.isEmpty else {
+                        saveError = "名稱不能空白，先寫庫存名稱"
+                        return
+                    }
+                    guard let quantity = Int(quantityText.trimmingCharacters(in: .whitespaces)),
+                          (0...999_999_999).contains(quantity) else {
+                        saveError = "數量要填 0 以上的整數"
+                        return
+                    }
+                    guard let threshold = Int(thresholdText.trimmingCharacters(in: .whitespaces)),
+                          (0...999_999_999).contains(threshold) else {
+                        saveError = "提醒門檻要填 0 以上的整數"
+                        return
+                    }
+                    let trimmedUnit = unit.trimmingCharacters(in: .whitespaces)
+                    guard !trimmedUnit.isEmpty else {
+                        saveError = "單位不能空白，例如：個、包、瓶"
+                        return
+                    }
+                    saveError = ""
                     var saved = item ?? InventoryItem(
-                        name: trimmed, quantity: 0, unit: unit, lowThreshold: 1
+                        name: trimmed, quantity: 0, unit: trimmedUnit, lowThreshold: 1
                     )
                     saved.name = trimmed
-                    saved.quantity = Int(quantityText) ?? 0
-                    saved.unit = unit
-                    saved.lowThreshold = Int(thresholdText) ?? 1
+                    saved.quantity = quantity
+                    saved.unit = trimmedUnit
+                    saved.lowThreshold = threshold
                     saved.expiryDate = hasExpiry ? expiryDate : nil
                     onSave(saved)
                     dismiss()
@@ -7708,6 +8338,7 @@ struct PeriodPhaseRingView: View {
                         .frame(width: 10, height: 10)
                     Text(phase.title)
                         .font(.caption2)
+                        .minimumScaleFactor(0.7)
                         .fontWeight(info?.phase == phase ? .bold : .regular)
                         .foregroundStyle(Theme.pink)
                         .lineLimit(1)
@@ -7835,6 +8466,7 @@ struct PeriodView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
+        .scrollIndicators(.hidden)
         .creamPage(title: "姨媽來了")
         .task {
             await PeriodHealthSync.requestAndSync(store: store)
@@ -7845,6 +8477,8 @@ struct PeriodView: View {
                     showingEditor = true
                 } label: {
                     Image(systemName: "plus").foregroundStyle(Theme.pink)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
             }
         }
@@ -7950,16 +8584,19 @@ struct PeriodCalendarView: View {
                         .font(.caption.bold())
                         .foregroundStyle(Theme.buttonText)
                         .padding(.horizontal, 12)
-                        .padding(.vertical, 5)
+                        .frame(minWidth: 44, minHeight: 44)
                         .background(Theme.buttonFill)
                         .clipShape(Capsule())
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
             }
 
+            // 日曆嵌在整頁 List 裡:內層不自己捲,用上下鈕換週
             NoahInfiniteCalendar(anchorDay: today,
                                  resetToken: calendarResetToken,
-                                 height: 122) { day in
+                                 height: 140,
+                                 embeddedInPageScroll: true) { day in
                 let isToday = calendar.isDate(day, inSameDayAs: today)
                 let isSelected = calendar.isDate(day, inSameDayAs: selectedDay)
                 let period = isPeriodDay(day)
@@ -7992,7 +8629,7 @@ struct PeriodCalendarView: View {
                         .frame(height: 5)
                     }
                     .frame(maxWidth: .infinity)
-                    .frame(height: 34)
+                    .frame(height: 44)
                     .background(period ? Theme.nosePink : (predicted ? Theme.nosePink.opacity(0.18) : Theme.cream))
                     .clipShape(Circle())
                     .overlay {
@@ -8263,6 +8900,7 @@ struct PeriodEditorView: View {
     @State private var startDate: Date
     @State private var hasEnd: Bool
     @State private var endDate: Date
+    @State private var saveError = ""
 
     init(record: PeriodRecord?, onSave: @escaping (PeriodRecord) -> Void) {
         self.record = record
@@ -8280,16 +8918,29 @@ struct PeriodEditorView: View {
             BilingualDateTimePicker(title: "開始日", date: $startDate, showsTime: false)
 
             Toggle("已結束", isOn: $hasEnd)
-                .foregroundStyle(Theme.pink)
+                .foregroundStyle(Theme.secondaryText)
                 .tint(Theme.pink)
                 .padding()
-                .pinkBorderBox()
+                .frame(minHeight: 44)
+                .secondaryButtonBox()
 
             if hasEnd {
                 BilingualDateTimePicker(title: "結束日", date: $endDate, showsTime: false)
             }
 
+            if !saveError.isEmpty {
+                Text(saveError)
+                    .font(.footnote.bold())
+                    .foregroundStyle(Theme.nosePink)
+            }
+
             Button {
+                if hasEnd && Calendar.current.startOfDay(for: endDate)
+                    < Calendar.current.startOfDay(for: startDate) {
+                    saveError = "結束日不能比開始日早，檢查一下日期"
+                    return
+                }
+                saveError = ""
                 var saved = record ?? PeriodRecord(startDate: startDate)
                 saved.startDate = startDate
                 saved.endDate = hasEnd ? endDate : nil
@@ -8318,6 +8969,12 @@ struct CarrierView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 previewSection
+                if image == nil {
+                    Text("先點圖片預覽選一張載具圖片，才能上島顯示")
+                        .font(.footnote.bold())
+                        .foregroundStyle(Theme.nosePink)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 CarrierCountdownView()
                 timerReminderSection
                 lockCardSection
@@ -8331,6 +8988,7 @@ struct CarrierView: View {
             }
             .padding()
         }
+        .scrollIndicators(.hidden)
         .creamPage(title: "載具條碼")
         .onAppear {
             image = SharedStore.loadImage()
@@ -8341,19 +8999,24 @@ struct CarrierView: View {
     }
 
     private var previewSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("圖片預覽", systemImage: "photo")
-                .font(.subheadline.bold())
-                .foregroundStyle(Theme.pink)
+        // 整個預覽區(含圖片上下左右留白)都可點選圖,
+        // 不只有圖片本身那一塊。
+        PhotosPicker(selection: $selectedItem, matching: .images) {
+            VStack(alignment: .leading, spacing: 12) {
+                Label("圖片預覽", systemImage: "photo")
+                    .font(.subheadline.bold())
+                    .foregroundStyle(Theme.pink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
 
-            // 點預覽圖片本身開啟照片選擇,不另設按鈕
-            PhotosPicker(selection: $selectedItem, matching: .images) {
                 if let image {
-                    // 原圖呈現:不切角,透明底填 App 底色
+                    // 原圖呈現:不切角,透明底填 App 底色;
+                    // 固定高度讓留白區也算點擊範圍
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFit()
-                        .frame(maxWidth: .infinity, maxHeight: 220)
+                        .frame(maxWidth: .infinity, minHeight: 220,
+                               maxHeight: 220)
                         .background(Theme.cream)
                 } else {
                     VStack(spacing: 10) {
@@ -8362,21 +9025,24 @@ struct CarrierView: View {
                             .foregroundStyle(Theme.pink)
                         Text("尚未選擇圖片，點這裡從照片選擇")
                             .foregroundStyle(Theme.pink)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.center)
                     }
                     .frame(maxWidth: .infinity, minHeight: 160)
-                    .contentShape(Rectangle())
                 }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("從照片選擇圖片")
+            .padding()
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+            .background(Theme.cream)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .overlay {
+                RoundedRectangle(cornerRadius: 16)
+                    .stroke(Theme.pink, lineWidth: 1.5)
+            }
         }
-        .padding()
-        .background(Theme.cream)
-        .clipShape(RoundedRectangle(cornerRadius: 16))
-        .overlay {
-            RoundedRectangle(cornerRadius: 16)
-                .stroke(Theme.pink, lineWidth: 1.5)
-        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("從照片選擇圖片")
     }
 
     // 上島計時提醒:重新放卡並開始計時,快消失前跳通知提醒。
@@ -8503,11 +9169,15 @@ struct AddHomeCardView: View {
                             } label: {
                                 HStack(spacing: 12) {
                                     HomeFeatureLabelView(feature: feature)
-                                    Spacer()
+                                    Spacer(minLength: 8)
                                     Image(systemName: selected == feature
                                           ? "checkmark.circle.fill" : "plus.circle")
                                         .font(.title3).foregroundStyle(Theme.pink)
-                                }.contentShape(Rectangle())
+                                        .frame(width: 44, height: 44)
+                                        .contentShape(Rectangle())
+                                }
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
                             }.buttonStyle(.plain)
                             if selected == feature {
                                 HomeCardLayoutPickerView(feature: feature, layout: $layout)

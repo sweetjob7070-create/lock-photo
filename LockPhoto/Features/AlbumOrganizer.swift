@@ -203,17 +203,16 @@ enum AlbumLibraryScanner {
 
         var assets: [PHAsset] = []
         assets.reserveCapacity(min(fetchResult.count, maxScanCount))
-        fetchResult.enumerateObjects { asset, index, stop in
-            if index >= maxScanCount {
-                stop.pointee = true
-                return
-            }
-            assets.append(asset)
+        // 用索引逐筆取、單執行緒 append:不用 enumerateObjects 的
+        // 回呼收集,避免回呼併發/順序不確定時 append 競態或順序亂掉。
+        let assetCount = min(fetchResult.count, maxScanCount)
+        for index in 0..<assetCount {
             if index % 1000 == 0 {
-                if Task.isCancelled { stop.pointee = true }
-                progress(0.02 + 0.28 * Double(index) / Double(max(1, min(fetchResult.count, maxScanCount))),
+                if Task.isCancelled { break }
+                progress(0.02 + 0.28 * Double(index) / Double(max(1, assetCount)),
                          "正在讀取相簿清單")
             }
+            assets.append(fetchResult.object(at: index))
         }
         if Task.isCancelled { return nil }
 
@@ -228,21 +227,19 @@ enum AlbumLibraryScanner {
             with: .album, subtype: .any, options: nil
         )
         var membershipEntries = 0
-        albumCollections.enumerateObjects { collection, _, stopCollections in
-            if Task.isCancelled {
-                stopCollections.pointee = true
-                return
-            }
+        // 同上:索引逐筆取、單執行緒收集,不用回呼 append/insert。
+        for collectionIndex in 0..<albumCollections.count {
+            if Task.isCancelled || membershipCapped { break }
+            let collection = albumCollections.object(at: collectionIndex)
             let members = PHAsset.fetchAssets(in: collection, options: nil)
-            members.enumerateObjects { asset, _, stopMembers in
-                organizedIDs.insert(asset.localIdentifier)
+            for memberIndex in 0..<members.count {
+                organizedIDs.insert(members.object(at: memberIndex).localIdentifier)
                 membershipEntries += 1
                 if membershipEntries >= maxMembershipEntries {
                     membershipCapped = true
-                    stopMembers.pointee = true
+                    break
                 }
             }
-            if membershipCapped { stopCollections.pointee = true }
         }
         if Task.isCancelled { return nil }
 
@@ -572,6 +569,9 @@ final class AlbumOrganizerStore: ObservableObject {
     @Published private(set) var scanStage = ""
 
     private var scanTask: Task<Void, Never>?
+    /// 掃描世代:取消後立刻重掃時,舊掃描的進度/結果回呼
+    /// 世代不符就丟棄,不會蓋掉新掃描的狀態。
+    private var scanGeneration = 0
 
     var canAccessLibrary: Bool {
         authorizationStatus == .authorized || authorizationStatus == .limited
@@ -606,16 +606,23 @@ final class AlbumOrganizerStore: ObservableObject {
         isScanning = true
         scanProgress = 0
         scanStage = "準備掃描"
+        scanGeneration += 1
+        let generation = scanGeneration
         scanTask = Task.detached(priority: .userInitiated) { [weak self] in
             let scanned = AlbumLibraryScanner.scan { fraction, stage in
                 Task { @MainActor in
-                    self?.scanProgress = fraction
-                    self?.scanStage = stage
+                    guard let self, self.scanGeneration == generation,
+                          self.isScanning else { return }
+                    // 進度回呼切回主執行緒的順序不保證,只接受往前的進度。
+                    if fraction >= self.scanProgress {
+                        self.scanProgress = fraction
+                        self.scanStage = stage
+                    }
                 }
             }
             await MainActor.run {
-                guard let self else { return }
-                if let scanned {
+                guard let self, self.scanGeneration == generation else { return }
+                if let scanned, !Task.isCancelled {
                     self.results = scanned
                 }
                 self.isScanning = false
@@ -626,6 +633,12 @@ final class AlbumOrganizerStore: ObservableObject {
 
     func cancelScan() {
         scanTask?.cancel()
+        scanTask = nil
+        // 世代前進讓舊掃描的遲到回呼失效,並立刻恢復可重掃狀態。
+        scanGeneration += 1
+        isScanning = false
+        scanStage = ""
+        scanProgress = 0
     }
 
     /// 刪除成功後把項目從記憶體中的結果移除,不必整批重掃。
@@ -710,7 +723,8 @@ enum AlbumPhotoActions {
             with: .album, subtype: .albumRegular, options: nil
         )
         var albums: [PHAssetCollection] = []
-        collections.enumerateObjects { collection, _, _ in
+        for index in 0..<collections.count {
+            let collection = collections.object(at: index)
             if collection.canPerform(.addContent) {
                 albums.append(collection)
             }
@@ -841,6 +855,8 @@ struct AlbumOrganizerView: View {
                         }
                         .font(.subheadline.bold())
                         .foregroundStyle(Theme.pink)
+                        .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
                     .listRowBackground(Theme.cream)
                 }
@@ -857,6 +873,8 @@ struct AlbumOrganizerView: View {
                             Button("取消") { store.cancelScan() }
                                 .font(.subheadline)
                                 .foregroundStyle(Theme.pink)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
                         ProgressView(value: store.scanProgress)
                             .tint(Theme.pink)
@@ -880,9 +898,13 @@ struct AlbumOrganizerView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(filter.title)
                                     .foregroundStyle(Theme.pink)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
                                 Text(filter.subtitle)
                                     .font(.footnote)
                                     .foregroundStyle(Theme.pink.opacity(0.75))
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
                             }
                             Spacer()
                             if let count = store.count(for: filter) {
@@ -915,6 +937,8 @@ struct AlbumOrganizerView: View {
                 } label: {
                     Image(systemName: "arrow.clockwise")
                         .foregroundStyle(Theme.pink)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .disabled(store.isScanning)
                 .accessibilityLabel("重新掃描")
@@ -952,10 +976,23 @@ struct AlbumFilterView: View {
 
     @State private var isSelecting = false
     @State private var selectedIDs: Set<String> = []
-    @State private var detailRef: AlbumAssetRef?
-    @State private var showAlbumPicker = false
+    /// 單一 sheet 狀態:詳情/加入相簿共用一個 .sheet,不互相擋住。
+    private enum ActiveSheet: Identifiable {
+        case detail(AlbumAssetRef)
+        case albumPicker
+        var id: String {
+            switch self {
+            case .detail(let ref): return "detail-\(ref.id)"
+            case .albumPicker: return "albumPicker"
+            }
+        }
+    }
+    @State private var activeSheet: ActiveSheet?
     @State private var isDeleting = false
     @State private var alertMessage: String?
+    /// sheet 關閉後才要跳的提示:sheet 還沒關完就跳 alert 會被擋掉,
+    /// 先存起來,sheet onDismiss 再串接顯示。
+    @State private var pendingAlertMessage: String?
 
     private let columns = [
         GridItem(.flexible(), spacing: 8),
@@ -999,6 +1036,8 @@ struct AlbumFilterView: View {
                         Button("開始掃描") { store.startScan() }
                             .font(.headline)
                             .foregroundStyle(Theme.pink)
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.top, 40)
@@ -1018,6 +1057,7 @@ struct AlbumFilterView: View {
                     if !isSelecting { selectedIDs = [] }
                 }
                 .foregroundStyle(Theme.pink)
+                .frame(minWidth: 44, minHeight: 44)
                 .disabled(result?.groups.isEmpty ?? true)
             }
         }
@@ -1026,17 +1066,24 @@ struct AlbumFilterView: View {
                 selectionBar
             }
         }
-        .sheet(item: $detailRef) { ref in
-            AlbumAssetDetailView(asset: ref.asset) {
-                store.removeAssets(withIDs: [ref.id])
-                selectedIDs.remove(ref.id)
+        .sheet(item: $activeSheet, onDismiss: {
+            if let pendingAlertMessage {
+                self.pendingAlertMessage = nil
+                alertMessage = pendingAlertMessage
             }
-        }
-        .sheet(isPresented: $showAlbumPicker) {
-            AlbumPickerSheet(assets: selectedAssets) { message in
-                alertMessage = message
-                selectedIDs = []
-                isSelecting = false
+        }) { sheet in
+            switch sheet {
+            case .detail(let ref):
+                AlbumAssetDetailView(asset: ref.asset) {
+                    store.removeAssets(withIDs: [ref.id])
+                    selectedIDs.remove(ref.id)
+                }
+            case .albumPicker:
+                AlbumPickerSheet(assets: selectedAssets) { message in
+                    pendingAlertMessage = message
+                    selectedIDs = []
+                    isSelecting = false
+                }
             }
         }
         .alert("整理相簿", isPresented: Binding(
@@ -1103,18 +1150,25 @@ struct AlbumFilterView: View {
                     Text(group.title)
                         .font(.headline)
                         .foregroundStyle(Theme.pink)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
                     if let subtitle = group.subtitle {
                         Text(subtitle)
                             .font(.footnote)
                             .foregroundStyle(Theme.pink.opacity(0.75))
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
                     }
-                    Spacer()
+                    Spacer(minLength: 8)
                     if isSelecting {
                         Button(groupSelectionTitle(group)) {
                             toggleGroupSelection(group)
                         }
                         .font(.footnote.bold())
                         .foregroundStyle(Theme.pink)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                        .layoutPriority(1)
                     }
                 }
             }
@@ -1142,18 +1196,9 @@ struct AlbumFilterView: View {
 
     private func cell(_ asset: PHAsset) -> some View {
         let isSelected = selectedIDs.contains(asset.localIdentifier)
-        return Button {
-            if isSelecting {
-                if isSelected {
-                    selectedIDs.remove(asset.localIdentifier)
-                } else {
-                    selectedIDs.insert(asset.localIdentifier)
-                }
-            } else {
-                detailRef = AlbumAssetRef(asset: asset)
-            }
-        } label: {
-            ZStack(alignment: .bottomLeading) {
+        // 點按與長按互斥手勢:長按進選取模式時不會同時觸發點按開詳情,
+        // 不用 Button 疊 onLongPressGesture (放開時兩邊都可能觸發)。
+        return ZStack(alignment: .bottomLeading) {
                 Color.clear
                     .aspectRatio(1, contentMode: .fit)
                     .overlay {
@@ -1184,15 +1229,32 @@ struct AlbumFilterView: View {
                     }
                     .padding(6)
                 }
-            }
         }
-        .buttonStyle(.plain)
-        .onLongPressGesture {
-            if !isSelecting {
-                isSelecting = true
-                selectedIDs.insert(asset.localIdentifier)
-            }
-        }
+        .contentShape(RoundedRectangle(cornerRadius: 10))
+        .gesture(
+            LongPressGesture(minimumDuration: 0.5)
+                .exclusively(before: TapGesture())
+                .onEnded { value in
+                    if value.first != nil {
+                        if !isSelecting {
+                            isSelecting = true
+                            selectedIDs.insert(asset.localIdentifier)
+                        }
+                    } else if isSelecting {
+                        if isSelected {
+                            selectedIDs.remove(asset.localIdentifier)
+                        } else {
+                            selectedIDs.insert(asset.localIdentifier)
+                        }
+                    } else {
+                        activeSheet = .detail(AlbumAssetRef(asset: asset))
+                    }
+                }
+        )
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(isSelecting
+                            ? (isSelected ? "取消選取" : "選取")
+                            : "查看照片詳情")
     }
 
     @ViewBuilder
@@ -1236,19 +1298,25 @@ struct AlbumFilterView: View {
                 }
             }
             .foregroundStyle(Theme.pink)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
 
             Spacer()
 
             Text("已選 \(selectedIDs.count) 個")
                 .font(.subheadline)
                 .foregroundStyle(Theme.pink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
 
             Spacer()
 
             Button("加入相簿") {
-                showAlbumPicker = true
+                activeSheet = .albumPicker
             }
             .foregroundStyle(Theme.pink)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
             .disabled(selectedIDs.isEmpty)
 
             Button(role: .destructive) {
@@ -1260,10 +1328,12 @@ struct AlbumFilterView: View {
                     Text("刪除")
                 }
             }
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
             .disabled(selectedIDs.isEmpty || isDeleting)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.vertical, 4)
         .background(Theme.cream)
         .overlay(alignment: .top) {
             Rectangle().fill(Theme.pink.opacity(0.25)).frame(height: 1)
@@ -1320,10 +1390,18 @@ struct AlbumAssetThumbnailView: View {
         }
         .onAppear { load() }
         .onDisappear { cancel() }
+        .onChange(of: asset.localIdentifier) { _, _ in
+            // 格子被重用到另一張照片時,取消舊請求並重載,
+            // 不讓舊縮圖的遲到回呼蓋到新照片上。
+            cancel()
+            image = nil
+            load()
+        }
     }
 
     private func load() {
         guard image == nil else { return }
+        let requestedID = asset.localIdentifier
         let options = PHImageRequestOptions()
         options.deliveryMode = .opportunistic // 先給低畫質縮圖,再換高畫質
         options.resizeMode = .fast
@@ -1335,7 +1413,11 @@ struct AlbumAssetThumbnailView: View {
             options: options
         ) { result, _ in
             if let result {
-                DispatchQueue.main.async { image = result }
+                DispatchQueue.main.async {
+                    // 回呼可能在格子換照片/消失後才到,只接受同一個 asset 的結果。
+                    guard requestedID == asset.localIdentifier else { return }
+                    image = result
+                }
             }
         }
     }
@@ -1373,6 +1455,8 @@ struct AlbumPickerSheet: View {
                         }
                         .font(.subheadline.bold())
                         .foregroundStyle(Theme.pink)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                         .disabled(newAlbumName.trimmingCharacters(in: .whitespaces).isEmpty || isWorking)
                     }
                     .listRowBackground(Theme.cream)
@@ -1397,6 +1481,8 @@ struct AlbumPickerSheet: View {
                                     .foregroundStyle(Theme.pink)
                                 Text(album.localizedTitle ?? "未命名相簿")
                                     .foregroundStyle(Theme.pink)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
                                 Spacer()
                                 if album.estimatedAssetCount != NSNotFound {
                                     Text("\(album.estimatedAssetCount)")
@@ -1427,6 +1513,7 @@ struct AlbumPickerSheet: View {
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
+            .scrollDismissesKeyboard(.interactively)
             .background(Theme.cream.ignoresSafeArea())
             .navigationTitle("加入相簿(\(assets.count) 個項目)")
             .navigationBarTitleDisplayMode(.inline)

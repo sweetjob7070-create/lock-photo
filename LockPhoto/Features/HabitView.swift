@@ -409,8 +409,18 @@ enum HabitReminderService {
 
 struct HabitView: View {
     @ObservedObject private var store: HabitStore
-    @State private var showingNewHabit = false
-    @State private var editingHabit: Habit?
+    /// 單一 sheet 狀態:新增/編輯共用一個 .sheet,不互相擋住。
+    private enum ActiveSheet: Identifiable {
+        case new
+        case edit(Habit)
+        var id: String {
+            switch self {
+            case .new: return "new"
+            case .edit(let habit): return "edit-\(habit.id.uuidString)"
+            }
+        }
+    }
+    @State private var activeSheet: ActiveSheet?
     @State private var pendingDelete: Habit?
     @State private var displayedMonth: Date
 
@@ -446,13 +456,15 @@ struct HabitView: View {
         }
         .creamPage(title: "習慣養成")
         .onAppear { store.rescheduleReminders() }
-        .sheet(isPresented: $showingNewHabit) {
-            HabitEditorView(store: store, habit: nil)
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .new:
+                HabitEditorView(store: store, habit: nil)
+            case .edit(let habit):
+                HabitEditorView(store: store, habit: habit)
+            }
         }
-        .sheet(item: $editingHabit) { habit in
-            HabitEditorView(store: store, habit: habit)
-        }
-        .confirmationDialog("刪除這個習慣？",
+        .confirmationDialog("確定要刪除這個習慣嗎?",
                             isPresented: Binding(
                                 get: { pendingDelete != nil },
                                 set: { if !$0 { pendingDelete = nil } }
@@ -478,6 +490,8 @@ struct HabitView: View {
             Text(headerMessage)
                 .font(.title3.bold())
                 .foregroundStyle(Theme.pink)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
         }
     }
 
@@ -561,9 +575,9 @@ struct HabitView: View {
                                      store.toggleCheckIn(id: habit.id)
                                  }
                              },
-                             onEdit: { editingHabit = habit })
+                             onEdit: { activeSheet = .edit(habit) })
                     .contextMenu {
-                        Button { editingHabit = habit } label: {
+                        Button { activeSheet = .edit(habit) } label: {
                             Label("編輯", systemImage: "pencil")
                         }
                         Button(role: .destructive) { pendingDelete = habit } label: {
@@ -584,9 +598,9 @@ struct HabitView: View {
                              isCheckedToday: habit.isChecked(on: Date()),
                              showsCheckButton: false,
                              onToggle: {},
-                             onEdit: { editingHabit = habit })
+                             onEdit: { activeSheet = .edit(habit) })
                     .contextMenu {
-                        Button { editingHabit = habit } label: {
+                        Button { activeSheet = .edit(habit) } label: {
                             Label("編輯", systemImage: "pencil")
                         }
                         Button(role: .destructive) { pendingDelete = habit } label: {
@@ -599,7 +613,7 @@ struct HabitView: View {
 
     private var addButton: some View {
         Button {
-            showingNewHabit = true
+            activeSheet = .new
         } label: {
             PinkButtonLabel(title: "新增習慣", systemImage: "plus")
         }
@@ -625,12 +639,16 @@ struct HabitRowView: View {
                         .foregroundStyle(Theme.pink)
                         .scaleEffect(isCheckedToday ? 1.15 : 1.0)
                         .symbolEffect(.bounce, value: isCheckedToday)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(isCheckedToday ? "取消打卡 \(habit.name)" : "打卡 \(habit.name)")
             }
 
-            // 打卡鈕以外的區域點了進編輯，和打卡鈕分開避免互相干擾
+            // 打卡鈕以外的區域點了進編輯，和打卡鈕分開避免互相干擾;
+            // 用 Button 而非整卡 onTapGesture,內外層點擊不疊加。
+            Button(action: onEdit) {
             HStack(spacing: 12) {
                 Image(systemName: habit.systemImage)
                     .font(.title3)
@@ -642,9 +660,13 @@ struct HabitRowView: View {
                         .font(.body.bold())
                         .foregroundStyle(Theme.pink)
                         .strikethrough(isCheckedToday && showsCheckButton, color: Theme.pink)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
                     Text(subtitle)
                         .font(.footnote)
                         .foregroundStyle(Theme.pink.opacity(0.75))
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
                 }
 
                 Spacer()
@@ -664,8 +686,11 @@ struct HabitRowView: View {
                     .font(.footnote.bold())
                     .foregroundStyle(Theme.pink.opacity(0.5))
             }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
-            .onTapGesture { onEdit() }
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("編輯 \(habit.name)")
         }
         .padding(14)
         .pinkBorderBox()
@@ -695,6 +720,10 @@ struct HabitHeatmapView: View {
     @Binding var displayedMonth: Date
 
     @State private var calendarResetToken = 0
+    /// 日曆本身是垂直無限捲動,嵌在整頁 ScrollView 裡會搶手勢、
+    /// 整頁滑不動。預設停用日曆捲動 (整頁照常滑),按「滑月份」
+    /// 才啟用日曆自己的捲動看前後月份,再按一次回到整頁捲動。
+    @State private var calendarScrollEnabled = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -703,9 +732,19 @@ struct HabitHeatmapView: View {
                     .font(.headline)
                     .foregroundStyle(Theme.pink)
                 Spacer()
-                Text("上下滑看前後月份")
-                    .font(.caption2)
-                    .foregroundStyle(Theme.muted)
+                Button {
+                    calendarScrollEnabled.toggle()
+                } label: {
+                    Text(calendarScrollEnabled ? "滑整頁" : "滑月份")
+                        .font(.caption.bold())
+                        .foregroundStyle(Theme.buttonText)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 44)
+                        .background(Theme.buttonFill)
+                        .clipShape(Capsule())
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
                 Button {
                     displayedMonth = Self.startOfMonth(Date())
                     calendarResetToken += 1
@@ -714,9 +753,10 @@ struct HabitHeatmapView: View {
                         .font(.caption.bold())
                         .foregroundStyle(Theme.buttonText)
                         .padding(.horizontal, 12)
-                        .padding(.vertical, 5)
+                        .frame(minHeight: 44)
                         .background(Theme.buttonFill)
                         .clipShape(Capsule())
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
             }
@@ -726,6 +766,7 @@ struct HabitHeatmapView: View {
                                  height: 320) { day in
                 cell(for: day)
             }
+            .scrollDisabled(!calendarScrollEnabled)
 
             HStack(spacing: 6) {
                 Text("少")
@@ -910,6 +951,7 @@ struct HabitEditorView: View {
                 .padding(.horizontal, 20)
                 .padding(.vertical, 16)
             }
+            .scrollDismissesKeyboard(.interactively)
             .creamPage(title: original == nil ? "新增習慣" : "編輯習慣")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -924,7 +966,7 @@ struct HabitEditorView: View {
                 HabitReminderService.authorizationStatus { reminderAuthorized = $0 }
             }
         }
-        .confirmationDialog("刪除這個習慣？",
+        .confirmationDialog("確定要刪除這個習慣嗎?",
                             isPresented: $showingDeleteConfirm,
                             titleVisibility: .visible) {
             Button("刪除", role: .destructive) {
@@ -957,8 +999,9 @@ struct HabitEditorView: View {
             Text("圖示")
                 .font(.headline)
                 .foregroundStyle(Theme.pink)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 8),
-                      spacing: 10) {
+            // 8 欄在手機寬度會把 40pt 圖示壓縮重疊,改 4 欄完整顯示。
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: 4),
+                      spacing: 12) {
                 ForEach(Self.iconChoices, id: \.self) { icon in
                     Button {
                         systemImage = icon
@@ -966,7 +1009,8 @@ struct HabitEditorView: View {
                         Image(systemName: icon)
                             .font(.title3)
                             .foregroundStyle(systemImage == icon ? Theme.buttonText : Theme.pink)
-                            .frame(width: 40, height: 40)
+                            .frame(width: 52, height: 52)
+                            .contentShape(Circle())
                             .background(systemImage == icon ? Theme.buttonFill : Theme.cream)
                             .clipShape(Circle())
                             .overlay(Circle().stroke(Theme.pink, lineWidth: 1.5))
@@ -1010,7 +1054,9 @@ struct HabitEditorView: View {
                                 .font(.subheadline.bold())
                                 .foregroundStyle(selectedWeekdays.contains(choice.weekday)
                                                  ? Theme.buttonText : Theme.pink)
-                                .frame(width: 38, height: 38)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 44)
+                                .contentShape(Circle())
                                 .background(selectedWeekdays.contains(choice.weekday)
                                             ? Theme.buttonFill : Theme.cream)
                                 .clipShape(Circle())
@@ -1091,9 +1137,10 @@ struct HabitEditorView: View {
         } label: {
             Label("刪除這個習慣", systemImage: "trash")
                 .font(.subheadline.bold())
-                .foregroundStyle(Theme.pink)
-                .frame(maxWidth: .infinity)
+                .foregroundStyle(Color.red)
+                .frame(maxWidth: .infinity, minHeight: 44)
                 .padding(.vertical, 12)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -1155,9 +1202,13 @@ struct HomeHabitCardView: View {
                 Text("習慣養成")
                     .font(.headline)
                     .foregroundStyle(Theme.pink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
                 Text(subtitle)
                     .font(.footnote)
                     .foregroundStyle(Theme.pink.opacity(0.75))
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
                 if store.todayTotalCount > 0 {
                     ProgressView(value: Double(store.todayDoneCount),
                                  total: Double(store.todayTotalCount))

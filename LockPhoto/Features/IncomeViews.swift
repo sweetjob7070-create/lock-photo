@@ -10,9 +10,23 @@ struct IncomeHomeView: View {
     @ObservedObject private var store: IncomeStore
     @State private var monthDate = Date()
     @State private var filterIdentity: IncomeIdentity?
-    @State private var showingSettings = false
-    @State private var showingEditor = false
-    @State private var editingEntry: IncomeEntry?
+    /// 單一 sheet 狀態:設定/新增/編輯共用一個 .sheet,
+    /// 避免同一畫面掛多個 .sheet 互相擋住。
+    private enum ActiveSheet: Identifiable {
+        case settings
+        case newEntry
+        case editEntry(IncomeEntry)
+        var id: String {
+            switch self {
+            case .settings: return "settings"
+            case .newEntry: return "newEntry"
+            case .editEntry(let entry): return "edit-\(entry.id.uuidString)"
+            }
+        }
+    }
+    @State private var activeSheet: ActiveSheet?
+    /// 長按刪除先跳確認,和編輯頁刪除一致,不直接刪。
+    @State private var pendingDeleteEntry: IncomeEntry?
     @State private var reportDimension: IncomeReportDimension = .item
 
     init(store: IncomeStore = .shared) {
@@ -50,39 +64,59 @@ struct IncomeHomeView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 HStack(spacing: 16) {
                     Button {
-                        showingSettings = true
+                        activeSheet = .settings
                     } label: {
                         Image(systemName: "gearshape").foregroundStyle(Theme.pink)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
+                    .accessibilityLabel("薪水/收入計算設定")
                     if store.settings.isEnabled, !store.settings.identities.isEmpty {
                         Button {
-                            showingEditor = true
+                            activeSheet = .newEntry
                         } label: {
                             Image(systemName: "plus").foregroundStyle(Theme.pink)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
+                        .accessibilityLabel("新增紀錄")
                     }
                 }
             }
         }
-        .sheet(isPresented: $showingSettings) {
-            IncomeSettingsView(store: store)
+        .tint(Theme.pink)
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .settings:
+                IncomeSettingsView(store: store)
+            case .newEntry:
+                IncomeEntryEditorView(
+                    entry: nil,
+                    defaultIdentity: filterIdentity ?? store.settings.identities.first ?? .sales,
+                    availableIdentities: store.settings.identities,
+                    onSave: { store.add($0) }
+                )
+            case .editEntry(let entry):
+                IncomeEntryEditorView(
+                    entry: entry,
+                    defaultIdentity: entry.identity,
+                    availableIdentities: store.settings.identities,
+                    onSave: { store.update($0) },
+                    onDelete: { store.delete($0) }
+                )
+            }
         }
-        .sheet(isPresented: $showingEditor) {
-            IncomeEntryEditorView(
-                entry: nil,
-                defaultIdentity: filterIdentity ?? store.settings.identities.first ?? .sales,
-                availableIdentities: store.settings.identities,
-                onSave: { store.add($0) }
-            )
-        }
-        .sheet(item: $editingEntry) { entry in
-            IncomeEntryEditorView(
-                entry: entry,
-                defaultIdentity: entry.identity,
-                availableIdentities: store.settings.identities,
-                onSave: { store.update($0) },
-                onDelete: { store.delete($0) }
-            )
+        .confirmationDialog("確定要刪除這筆紀錄嗎?",
+                            isPresented: Binding(
+                                get: { pendingDeleteEntry != nil },
+                                set: { if !$0 { pendingDeleteEntry = nil } }
+                            ),
+                            titleVisibility: .visible) {
+            Button("刪除", role: .destructive) {
+                if let entry = pendingDeleteEntry { store.delete(entry) }
+                pendingDeleteEntry = nil
+            }
+            Button("取消", role: .cancel) { pendingDeleteEntry = nil }
         }
     }
 
@@ -137,7 +171,7 @@ struct IncomeHomeView: View {
                     .font(.subheadline)
                     .foregroundStyle(Theme.pink)
                 Button {
-                    showingSettings = true
+                    activeSheet = .settings
                 } label: {
                     PinkButtonLabel(title: "選身分模式", systemImage: "person.2")
                 }
@@ -151,7 +185,7 @@ struct IncomeHomeView: View {
             dailyList
             reportSection
             Button {
-                showingEditor = true
+                activeSheet = .newEntry
             } label: {
                 PinkButtonLabel(title: "新增紀錄", systemImage: "plus")
             }
@@ -164,7 +198,10 @@ struct IncomeHomeView: View {
                 moveMonth(by: -1)
             } label: {
                 Image(systemName: "chevron.left").foregroundStyle(Theme.pink)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
+            .accessibilityLabel("上個月")
             Spacer()
             VStack(spacing: 2) {
                 Text(monthTitle)
@@ -174,6 +211,8 @@ struct IncomeHomeView: View {
                     Button("回到本月") { monthDate = Date() }
                         .font(.footnote.bold())
                         .foregroundStyle(Theme.pink)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
             }
             Spacer()
@@ -181,7 +220,10 @@ struct IncomeHomeView: View {
                 moveMonth(by: 1)
             } label: {
                 Image(systemName: "chevron.right").foregroundStyle(Theme.pink)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
+            .accessibilityLabel("下個月")
         }
         .padding(.horizontal, 4)
     }
@@ -210,6 +252,9 @@ struct IncomeHomeView: View {
                 Text(IncomeMoney.text(combined.net))
                     .font(.title2.bold())
                     .foregroundStyle(Theme.pink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .layoutPriority(1)
             }
             HStack(spacing: 12) {
                 statBlock(title: "總收入", value: IncomeMoney.text(combined.gross))
@@ -249,7 +294,7 @@ struct IncomeHomeView: View {
                     .font(.footnote.bold())
                     .foregroundStyle(Theme.pink)
                 Spacer()
-                Text("已達 \(Int((ratio * 100).rounded()))%")
+                Text("已達 \(String(format: "%.0f", (min(max(ratio, 0), 999) * 100).rounded()))%")
                     .font(.footnote.bold())
                     .foregroundStyle(Theme.pink)
             }
@@ -279,22 +324,28 @@ struct IncomeHomeView: View {
                 .foregroundStyle(Theme.pink)
             ForEach(Array(store.pendingEntries.prefix(5))) { entry in
                 Button {
-                    editingEntry = entry
+                    activeSheet = .editEntry(entry)
                 } label: {
                     HStack(spacing: 8) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(entry.listTitle)
                                 .font(.subheadline.bold())
                                 .foregroundStyle(Theme.pink)
-                                .lineLimit(1)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
                             Text(pendingDetail(entry))
                                 .font(.footnote)
                                 .foregroundStyle(entry.isOverdue ? Color.red : Theme.pink)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
                         }
                         Spacer()
                         Text(IncomeMoney.text(entry.pendingAmount))
                             .font(.subheadline.bold())
                             .foregroundStyle(Theme.pink)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .layoutPriority(1)
                     }
                 }
             }
@@ -340,6 +391,8 @@ struct IncomeHomeView: View {
                                  + (store.settings.identities.contains(identity) ? "" : " (已停用)"))
                                 .font(.subheadline.bold())
                                 .foregroundStyle(Theme.pink)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
                             Text("\(summary.entryCount) 筆 · 總收入 \(IncomeMoney.text(summary.gross))"
                                  + (summary.pending > 0 ? " · 待收 \(IncomeMoney.text(summary.pending))" : ""))
                                 .font(.footnote)
@@ -351,6 +404,9 @@ struct IncomeHomeView: View {
                         Text(IncomeMoney.text(summary.net))
                             .font(.subheadline.bold())
                             .foregroundStyle(Theme.pink)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .layoutPriority(1)
                     }
                     .padding(10)
                     .pinkBorderBox()
@@ -381,7 +437,7 @@ struct IncomeHomeView: View {
                 .font(.footnote.bold())
                 .foregroundStyle(selected ? Theme.buttonText : Theme.pink)
                 .padding(.horizontal, 14)
-                .padding(.vertical, 8)
+                .frame(minHeight: 44)
                 .background(selected ? Theme.buttonFill : Theme.cream)
                 .clipShape(Capsule())
                 .overlay { Capsule().stroke(Theme.pink, lineWidth: 1.5) }
@@ -436,24 +492,29 @@ struct IncomeHomeView: View {
 
     private func entryRow(_ entry: IncomeEntry) -> some View {
         Button {
-            editingEntry = entry
+            activeSheet = .editEntry(entry)
         } label: {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(entry.listTitle)
                         .font(.subheadline.bold())
                         .foregroundStyle(Theme.pink)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
                     Text(entryDetail(entry))
                         .font(.footnote)
                         .foregroundStyle(Theme.pink)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 2) {
                     Text(entryAmountText(entry))
                         .font(.subheadline.bold())
                         .foregroundStyle(Theme.pink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .layoutPriority(1)
                     if entry.pendingAmount > 0 {
                         Text("待收 \(IncomeMoney.text(entry.pendingAmount))")
                             .font(.caption)
@@ -464,7 +525,7 @@ struct IncomeHomeView: View {
         }
         .contextMenu {
             Button(role: .destructive) {
-                store.delete(entry)
+                pendingDeleteEntry = entry
             } label: {
                 Label("刪除", systemImage: "trash")
             }
@@ -502,6 +563,7 @@ struct IncomeHomeView: View {
                 }
             }
             .pickerStyle(.segmented)
+            .tint(Theme.pink)
             if rows.isEmpty {
                 Text("這個月還沒有資料可以彙總。")
                     .font(.footnote)
@@ -513,11 +575,15 @@ struct IncomeHomeView: View {
                             Text(row.name)
                                 .font(.subheadline.bold())
                                 .foregroundStyle(Theme.pink)
-                                .lineLimit(1)
-                            Spacer()
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
+                            Spacer(minLength: 8)
                             Text("\(row.count) 筆 · \(IncomeMoney.text(row.net))")
                                 .font(.footnote.bold())
                                 .foregroundStyle(Theme.pink)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                                .layoutPriority(1)
                         }
                         GeometryReader { geometry in
                             Capsule()
@@ -561,6 +627,8 @@ struct IncomeIdentityPickerSection: View {
                             Text(identity.displayName)
                                 .font(.subheadline.bold())
                                 .foregroundStyle(Theme.pink)
+                                .lineLimit(2)
+                                .multilineTextAlignment(.leading)
                             Text(identity.shortDescription)
                                 .font(.footnote)
                                 .foregroundStyle(Theme.pink)
@@ -587,16 +655,11 @@ struct IncomeSettingsView: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        // 標題固定在導覽列 (creamPage),不跟著內容捲走;
+        // creamPage 也帶鍵盤收起鈕,捲動可互動收鍵盤。
+        NavigationStack {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    PageTitle(title: "薪水/收入計算設定")
-                        .font(.headline)
-                    Spacer()
-                    Button("完成") { dismiss() }
-                        .font(.subheadline.bold())
-                        .foregroundStyle(Theme.pink)
-                }
 
                 Toggle(isOn: Binding(
                     get: { store.settings.isEnabled },
@@ -619,7 +682,7 @@ struct IncomeSettingsView: View {
                     title: "本月淨收入目標 (0 表示不設定)",
                     value: Binding(
                         get: { store.settings.monthlyTarget },
-                        set: { store.settings.monthlyTarget = $0 }
+                        set: { store.settings.monthlyTarget = IncomeMoney.clamped($0) }
                     ),
                     placeholder: "NT$"
                 )
@@ -638,7 +701,18 @@ struct IncomeSettingsView: View {
             }
             .padding()
         }
-        .background(Theme.cream.ignoresSafeArea())
+        .scrollDismissesKeyboard(.interactively)
+        .tint(Theme.pink)
+        .creamPage(title: "薪水/收入計算設定")
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("完成") { dismiss() }
+                    .font(.subheadline.bold())
+                    .foregroundStyle(Theme.pink)
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+        }
+        }
     }
 }
 
@@ -682,17 +756,12 @@ struct IncomeEntryEditorView: View {
     }
 
     var body: some View {
+        // 標題固定在導覽列 (creamPage),儲存鈕固定在底部 safe area,
+        // 鍵盤跳出來時儲存鈕跟著浮在鍵盤上方,不被蓋住;
+        // creamPage 帶鍵盤收起鈕,捲動也可互動收鍵盤。
+        NavigationStack {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    PageTitle(title: entry == nil ? "新增收入紀錄" : "編輯收入紀錄")
-                        .font(.headline)
-                    Spacer()
-                    Button("取消") { dismiss() }
-                        .font(.subheadline.bold())
-                        .foregroundStyle(Theme.pink)
-                }
-
                 identityPicker
                 basicSection
                 specificSection
@@ -701,14 +770,6 @@ struct IncomeEntryEditorView: View {
                 partySection
                 trialCard
 
-                Button {
-                    save()
-                } label: {
-                    PinkButtonLabel(title: "儲存", systemImage: "checkmark")
-                }
-                .disabled(!canSave)
-                .opacity(canSave ? 1 : 0.5)
-
                 if entry != nil, onDelete != nil {
                     Button(role: .destructive) {
                         showingDeleteConfirm = true
@@ -716,14 +777,41 @@ struct IncomeEntryEditorView: View {
                         Label("刪除這筆紀錄", systemImage: "trash")
                             .font(.subheadline.bold())
                             .foregroundStyle(Color.red)
-                            .frame(maxWidth: .infinity)
+                            .frame(maxWidth: .infinity, minHeight: 44)
                             .padding(.vertical, 12)
+                            .contentShape(Rectangle())
                     }
                 }
             }
             .padding()
         }
-        .background(Theme.cream.ignoresSafeArea())
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .bottom) {
+            Button {
+                save()
+            } label: {
+                PinkButtonLabel(title: "儲存", systemImage: "checkmark")
+            }
+            .disabled(!canSave)
+            .opacity(canSave ? 1 : 0.5)
+            .padding(.horizontal)
+            .padding(.vertical, 10)
+            .background(Theme.cream)
+            .overlay(alignment: .top) {
+                Rectangle().fill(Theme.pink.opacity(0.25)).frame(height: 1)
+            }
+        }
+        .tint(Theme.pink)
+        .creamPage(title: entry == nil ? "新增收入紀錄" : "編輯收入紀錄")
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("取消") { dismiss() }
+                    .font(.subheadline.bold())
+                    .foregroundStyle(Theme.pink)
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+        }
+        }
         .confirmationDialog("確定要刪除這筆紀錄嗎?",
                             isPresented: $showingDeleteConfirm,
                             titleVisibility: .visible) {
@@ -732,6 +820,8 @@ struct IncomeEntryEditorView: View {
                 dismiss()
             }
             Button("取消", role: .cancel) {}
+        } message: {
+            Text("刪掉後這筆收入紀錄就找不回來了。")
         }
     }
 
@@ -758,7 +848,7 @@ struct IncomeEntryEditorView: View {
             }
             .pickerStyle(.menu)
             .tint(Theme.pink)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             .pinkBorderBox()
@@ -799,6 +889,10 @@ struct IncomeEntryEditorView: View {
                           systemImage: "function")
                         .font(.footnote.bold())
                         .foregroundStyle(Theme.pink)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                        .frame(minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
             }
         }
@@ -837,12 +931,17 @@ struct IncomeEntryEditorView: View {
     private var commissionSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             sectionTitle("抽成與成本")
+            // 四個選項用 segmented 會截斷「百分比+固定」,改選單式完整顯示。
             Picker("抽成方式", selection: $draft.commissionMethod) {
                 ForEach(IncomeCommissionMethod.allCases) { method in
                     Text(method.displayName).tag(method)
                 }
             }
-            .pickerStyle(.segmented)
+            .pickerStyle(.menu)
+            .tint(Theme.pink)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .padding(.horizontal, 8)
+            .pinkBorderBox()
             if draft.commissionMethod.usesRate {
                 numberField(title: "抽成百分比 (%)",
                             value: Binding(get: { draft.commissionRate },
@@ -894,7 +993,11 @@ struct IncomeEntryEditorView: View {
                             Text(status.displayName).tag(status)
                         }
                     }
-                    .pickerStyle(.segmented)
+                    .pickerStyle(.menu)
+                    .tint(Theme.pink)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .padding(.horizontal, 8)
+                    .pinkBorderBox()
                 }
             }
         }
@@ -913,6 +1016,7 @@ struct IncomeEntryEditorView: View {
                     }
                 }
                 .pickerStyle(.segmented)
+                .tint(Theme.pink)
             }
             if draft.status == .verbal {
                 Text("口頭成交只算預估, 確定後改成「確定」才會進本月收入。")
@@ -935,6 +1039,7 @@ struct IncomeEntryEditorView: View {
                     }
                 }
                 .pickerStyle(.segmented)
+                .tint(Theme.pink)
             }
             if draft.paymentStatus == .partial {
                 numberField(title: "已收金額",
@@ -1018,11 +1123,15 @@ struct IncomeEntryEditorView: View {
                 Text(draft.status == .verbal ? "預估金額 (不進收入)" : "淨收入")
                     .font(.subheadline.bold())
                     .foregroundStyle(Theme.pink)
-                Spacer()
+                    .lineLimit(2)
+                Spacer(minLength: 8)
                 Text(IncomeMoney.text(draft.status == .verbal
                                       ? draft.verbalEstimate : draft.netIncome))
                     .font(.headline.bold())
                     .foregroundStyle(Theme.pink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .layoutPriority(1)
             }
             if draft.pendingAmount > 0 {
                 HStack {
@@ -1046,10 +1155,14 @@ struct IncomeEntryEditorView: View {
             Text(title)
                 .font(.footnote)
                 .foregroundStyle(Theme.pink)
-            Spacer()
+                .lineLimit(2)
+            Spacer(minLength: 8)
             Text(IncomeMoney.text(value))
                 .font(.footnote)
                 .foregroundStyle(Theme.pink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .layoutPriority(1)
         }
     }
 
@@ -1066,6 +1179,8 @@ struct IncomeEntryEditorView: View {
             Text(title)
                 .font(.footnote.bold())
                 .foregroundStyle(Theme.pink)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
             TextField("", text: text, prompt: Text(placeholder).foregroundStyle(Theme.pink))
                 .foregroundStyle(Theme.pink)
                 .padding()
@@ -1079,7 +1194,7 @@ struct IncomeEntryEditorView: View {
     }
 
     private func save() {
-        var saved = draft
+        var saved = draft.sanitized()
         saved.title = saved.title.trimmingCharacters(in: .whitespacesAndNewlines)
         saved.client = saved.client.trimmingCharacters(in: .whitespacesAndNewlines)
         saved.platform = saved.platform.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1123,6 +1238,8 @@ struct IncomeNumberField: View {
             Text(title)
                 .font(.footnote.bold())
                 .foregroundStyle(Theme.pink)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
             TextField("", text: $text, prompt: Text(placeholder).foregroundStyle(Theme.pink))
                 .keyboardType(.decimalPad)
                 .foregroundStyle(Theme.pink)
@@ -1131,7 +1248,9 @@ struct IncomeNumberField: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onChange(of: text) { _, newText in
-            value = Double(newText.replacingOccurrences(of: ",", with: "")) ?? 0
+            // 金額上限:超過 IncomeMoney.maxAmount 夾住,不存天文數字。
+            value = IncomeMoney.clamped(
+                Double(newText.replacingOccurrences(of: ",", with: "")) ?? 0)
         }
         .onChange(of: value) { _, newValue in
             let parsed = Double(text.replacingOccurrences(of: ",", with: "")) ?? 0

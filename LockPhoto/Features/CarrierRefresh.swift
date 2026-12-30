@@ -5,11 +5,10 @@ import UserNotifications
 // MARK: - 載具卡刷新設定
 //
 // 載具卡(即時動態)放上鎖定畫面後最多留 4 小時,到期會自己消失。
-// 這裡提供兩種互相獨立、可以自由同時開啟的刷新方式:
+// 這裡提供三種互相獨立、可以自由同時開啟的刷新方式:
+// (a) 伺服器定時推送:每 3 小時由伺服器推送放卡,註冊/關閉失敗會在設定頁顯示原因。
 // (b) 捷徑自動化:使用者自己在「捷徑」App 建 8 個每天的自動化,App 只能教學和打勾。
 // (c) 消失前通知:本地通知提醒,點通知或按鈕會打開 App 並重新放卡。
-// (a) 伺服器推播需要註冊同步伺服器,目前隱藏:設定頁不顯示、不留死開關,
-//     serverPushEnabled 欄位保留在設定資料裡(舊資料相容),之後啟用再接回。
 //
 // 主代理整合時要做的事:
 // 1. 在 NoahArkApp 的 init() 裡呼叫 CarrierNotificationDelegate.install(),
@@ -22,7 +21,7 @@ import UserNotifications
 // MARK: - 設定資料
 
 struct CarrierRefreshSettings: Codable, Equatable {
-    // (a) 伺服器推播:入口已隱藏,這個值目前不會被使用,留著讓舊設定資料可解碼。
+    // (a) 伺服器定時推送開關。
     var serverPushEnabled = false
     // (b) 捷徑自動化:只是記錄使用者有沒有在用這個方式,App 無法建立或刪除自動化。
     var shortcutsEnabled = false
@@ -283,6 +282,9 @@ struct CarrierRefreshSettingsView: View {
 
     @State private var notificationStatusText = ""
     @State private var actionStatusText = ""
+    @State private var serverPushStatusText = CarrierServerPush.lastStatusMessage
+    @State private var serverPushStatusIsError = CarrierServerPush.lastStatusIsError
+    @State private var serverPushBusy = false
 
     // 深色時底色用黑色(貓咪奶茶深色方向),淺色用米白;字一律粉色。
     private var background: Color { Theme.cream } // 深色統一帶咖黑,不用純黑
@@ -330,20 +332,25 @@ struct CarrierRefreshSettingsView: View {
                 Spacer()
                 Toggle("", isOn: $store.settings.serverPushEnabled)
                     .labelsHidden()
+                    .tint(Theme.buttonFill)
+                    .disabled(serverPushBusy)
                     .onChange(of: store.settings.serverPushEnabled) { _, enabled in
-                        Task {
-                            if enabled {
-                                _ = await CarrierNotificationScheduler.requestAuthorization()
-                                await CarrierServerPush.registerIfEnabled(force: true)
-                            } else {
-                                await CarrierServerPush.unregister()
-                            }
-                        }
+                        handleServerPushToggle(enabled)
                     }
             }
             Text("伺服器每 3 小時推送一次載具條碼到鎖定畫面,手機重開後也會自動推送;推送失敗會在連上網路後重推,直到成功。需要網路;Apple 規定這種推送會亮螢幕並在動態島展開一下,不是完全靜默。")
                 .font(.subheadline)
                 .foregroundStyle(Theme.pink)
+            if serverPushBusy {
+                Text("處理中…")
+                    .font(.footnote.bold())
+                    .foregroundStyle(Theme.pink)
+            } else if !serverPushStatusText.isEmpty {
+                Text(serverPushStatusText)
+                    .font(.footnote.bold())
+                    .foregroundStyle(serverPushStatusIsError
+                                     ? Theme.nosePink : Theme.accent)
+            }
         }
     }
 
@@ -358,6 +365,7 @@ struct CarrierRefreshSettingsView: View {
                 Spacer()
                 Toggle("", isOn: $store.settings.shortcutsEnabled)
                     .labelsHidden()
+                    .tint(Theme.buttonFill)
             }
             Text("在手機本機執行,不需要網路,也不會跳提醒。App 沒辦法幫你建立自動化,要自己在「捷徑」App 建 8 個。關掉這個開關不會刪除已經建好的自動化,要刪要去「捷徑」App 刪。")
                 .font(.subheadline)
@@ -371,6 +379,7 @@ struct CarrierRefreshSettingsView: View {
                 )
                 .font(.subheadline.bold())
                 .foregroundStyle(Theme.pink)
+                .tint(Theme.buttonFill)
 
                 Text("之後每 3 小時一個,共 8 個時間。建好一個就打勾一個,目前完成 \(doneCount)/8。改第一個時間會把打勾清掉,要重新確認。")
                     .font(.footnote)
@@ -478,6 +487,7 @@ struct CarrierRefreshSettingsView: View {
                 Spacer()
                 Toggle("", isOn: $store.settings.notificationEnabled)
                     .labelsHidden()
+                    .tint(Theme.buttonFill)
                     .onChange(of: store.settings.notificationEnabled) { _, enabled in
                         handleNotificationToggle(enabled)
                     }
@@ -503,6 +513,7 @@ struct CarrierRefreshSettingsView: View {
                 .minimumScaleFactor(0.7)
                 .frame(minHeight: 44)
                 .foregroundStyle(Theme.pink)
+                .tint(Theme.buttonFill)
                 .onChange(of: store.settings.notificationLeadMinutes) { _, _ in
                     Task { await CarrierNotificationScheduler.rescheduleFromLastStart() }
                 }
@@ -546,6 +557,37 @@ struct CarrierRefreshSettingsView: View {
         return formatter.string(from: date)
     }
 
+    private func handleServerPushToggle(_ enabled: Bool) {
+        guard !serverPushBusy else { return }
+        serverPushBusy = true
+        Task {
+            let result: CarrierPushResult
+            if enabled {
+                let granted = await CarrierNotificationScheduler
+                    .requestAuthorization()
+                result = await CarrierServerPush.registerIfEnabled(force: true)
+                await MainActor.run {
+                    serverPushBusy = false
+                    if result.isSuccess && !granted {
+                        serverPushStatusText =
+                            "已註冊，但通知沒有被允許，推送可能不會顯示。請到 iPhone「設定 > 通知 > 諾雅方舟」開啟通知。"
+                        serverPushStatusIsError = true
+                    } else {
+                        serverPushStatusText = result.message
+                        serverPushStatusIsError = !result.isSuccess
+                    }
+                }
+            } else {
+                result = await CarrierServerPush.unregister()
+                await MainActor.run {
+                    serverPushBusy = false
+                    serverPushStatusText = result.message
+                    serverPushStatusIsError = !result.isSuccess
+                }
+            }
+        }
+    }
+
     private func handleNotificationToggle(_ enabled: Bool) {
         if enabled {
             Task {
@@ -571,6 +613,11 @@ struct CarrierRefreshSettingsView: View {
     private func refreshNotificationStatusText() async {
         let status = await CarrierNotificationScheduler.authorizationStatus()
         await MainActor.run {
+            // 回到這一頁時,伺服器推送狀態以最後一次註冊/關閉結果為準。
+            if !serverPushBusy {
+                serverPushStatusText = CarrierServerPush.lastStatusMessage
+                serverPushStatusIsError = CarrierServerPush.lastStatusIsError
+            }
             if status == .denied && store.settings.notificationEnabled {
                 notificationStatusText = "通知目前被關閉,提醒不會跳。請到 iPhone「設定 > 通知 > 諾雅方舟」開啟通知。"
             }

@@ -422,6 +422,7 @@ struct SettingsView: View {
                 }
             }
             .pickerStyle(.segmented)
+            .tint(Theme.buttonFill)
 
             Text("跟隨系統就是跟著 iPhone 的淺色/深色走。淺色是貓咪奶茶,深色是夜晚方舟。")
                 .font(.footnote)
@@ -444,7 +445,7 @@ struct SettingsView: View {
                         .foregroundStyle(Theme.pink)
                 }
             }
-            .tint(Theme.pink)
+            .tint(Theme.buttonFill)
         }
     }
 
@@ -493,10 +494,10 @@ struct SettingsView: View {
             NavigationLink {
                 CarrierRefreshSettingsView()
             } label: {
-                settingsRow(title: "自動刷新設定", systemImage: "barcode.viewfinder")
+                settingsRow(title: "載具卡刷新", systemImage: "barcode.viewfinder")
             }
             .buttonStyle(.plain)
-            Text("捷徑自動化、消失前通知,兩種方式的開關和教學。")
+            Text("三種刷新方式的開關和教學：伺服器定時推送（每 3 小時自動推、需要網路）、捷徑自動化（手機本機執行、自己建 8 個）、消失前通知（快消失前提醒，點通知重新放卡）。三種可以同時開，也可以只開一種。")
                 .font(.footnote)
                 .foregroundStyle(Theme.pink)
         }

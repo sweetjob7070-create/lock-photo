@@ -54,6 +54,8 @@ struct HelpHintModifier: ViewModifier {
                         }
                         .font(.footnote.bold())
                         .foregroundStyle(Theme.pink)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                     }
                     .padding(12)
                     .background(Theme.soft)
@@ -141,8 +143,18 @@ struct CarrierCountdownView: View {
 
 struct MilestonesView: View {
     @ObservedObject private var store = MilestoneStore.shared
-    @State private var showingNew = false
-    @State private var editing: MilestoneItem?
+    /// 單一 sheet 狀態:同一畫面掛多個 .sheet 會互相擋住,只留一個。
+    private enum ActiveSheet: Identifiable {
+        case new
+        case edit(MilestoneItem)
+        var id: String {
+            switch self {
+            case .new: return "new"
+            case .edit(let item): return "edit-\(item.id.uuidString)"
+            }
+        }
+    }
+    @State private var activeSheet: ActiveSheet?
 
     private var sortedItems: [MilestoneItem] {
         store.items.sorted {
@@ -158,7 +170,7 @@ struct MilestonesView: View {
                         .foregroundStyle(Theme.muted)
                 } else {
                     ForEach(sortedItems) { item in
-                        Button { editing = item } label: {
+                        Button { activeSheet = .edit(item) } label: {
                             HStack(spacing: 12) {
                                 Image(systemName: item.isCountdown
                                       ? "hourglass" : "calendar.badge.heart")
@@ -167,6 +179,8 @@ struct MilestonesView: View {
                                     Text(item.name)
                                         .font(.headline)
                                         .foregroundStyle(Theme.text)
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
                                     Text(item.isCountdown
                                          ? "下次 \(NoahDate.text(item.nextOccurrence(onOrAfter: Date())))"
                                          : "從 \(item.dateText) 開始")
@@ -177,6 +191,9 @@ struct MilestonesView: View {
                                 Text(item.displayText(on: Date()))
                                     .font(.headline.bold())
                                     .foregroundStyle(Theme.pink)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
+                                    .layoutPriority(1)
                             }
                             .padding(14)
                             .background(Theme.card)
@@ -189,7 +206,7 @@ struct MilestonesView: View {
                         .buttonStyle(.plain)
                     }
                 }
-                Button { showingNew = true } label: {
+                Button { activeSheet = .new } label: {
                     PinkButtonLabel(title: "新增倒數紀念", systemImage: "plus")
                 }
             }
@@ -199,11 +216,13 @@ struct MilestonesView: View {
         .helpHint(id: "milestones",
                   text: "這裡和今日片段、時光手帳裡的是同一份資料,在哪邊新增或修改,三邊都會同步。")
         .task { await MilestoneCalendarSync.importAndSyncAll() }
-        .sheet(isPresented: $showingNew) {
-            MilestoneEditorView(item: nil, defaultDay: Date())
-        }
-        .sheet(item: $editing) { item in
-            MilestoneEditorView(item: item, defaultDay: Date())
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .new:
+                MilestoneEditorView(item: nil, defaultDay: Date())
+            case .edit(let item):
+                MilestoneEditorView(item: item, defaultDay: Date())
+            }
         }
     }
 }
@@ -302,7 +321,11 @@ struct SubscriptionItem: Identifiable, Codable, Equatable {
     /// 解析不到日期時用的哨兵值,合併時不會蓋掉既有日期,畫面顯示日期未知。
     static let unknownChargeDate = Date(timeIntervalSince1970: 0)
 
-    var monthlyAmount: Double { amount / cycle.months }
+    /// 單筆訂閱金額上限,和收入金額一致 (IncomeMoney.maxAmount);
+    /// 超過視為誤輸入/誤解析,不存入也不顯示成天文數字。
+    static var maxAmount: Double { IncomeMoney.maxAmount }
+
+    var monthlyAmount: Double { IncomeMoney.clamped(amount) / cycle.months }
 
     /// 該月實際扣款次數:以 nextChargeDate 為錨點,依週期往前後推算
     /// 落在該月的扣款日。年繳只在扣款月扣一次全額,月繳每月一次,
@@ -376,8 +399,10 @@ struct SubscriptionItem: Identifiable, Codable, Equatable {
         guard hasKnownChargeDate else {
             return isCancelled ? 0 : monthlyAmount
         }
-        return Double(chargeCount(inMonthContaining: target,
-                                  calendar: calendar)) * amount
+        return IncomeMoney.clamped(
+            Double(chargeCount(inMonthContaining: target,
+                               calendar: calendar))
+                * IncomeMoney.clamped(amount))
     }
 
     /// 該月攤算金額 (使用者定案的算法):年繳除 12、雙年除 24、
@@ -415,12 +440,14 @@ struct SubscriptionItem: Identifiable, Codable, Equatable {
 
     /// 例如 NT$90、$2.99;金額未知(列表頁沒有價格)顯示金額未知。
     var amountText: String {
-        guard amount > 0 else { return "金額未知" }
+        let safe = IncomeMoney.clamped(amount)
+        guard safe > 0 else { return "金額未知" }
         let symbol = currency ?? "NT$"
-        if amount == amount.rounded() {
-            return "\(symbol)\(Int(amount.rounded()))"
+        if safe == safe.rounded() {
+            // 不用 Int() 轉換:舊資料若有超大金額不會溢位閃退。
+            return "\(symbol)\(String(format: "%.0f", safe.rounded()))"
         }
-        return String(format: "%@%.2f", symbol, amount)
+        return String(format: "%@%.2f", symbol, safe)
     }
 }
 
@@ -469,6 +496,8 @@ final class SubscriptionStore: ObservableObject {
     }
 
     func upsert(_ item: SubscriptionItem) {
+        var item = item
+        item.amount = IncomeMoney.clamped(item.amount)
         if let index = items.firstIndex(where: { $0.id == item.id }) {
             items[index] = item
         } else {
@@ -559,7 +588,9 @@ final class SubscriptionStore: ObservableObject {
 
     /// 手動把一筆扣款記到天天記帳,同一扣款日不重複記。
     func recordChargeToExpense(_ item: SubscriptionItem) -> Bool {
-        guard let index = items.firstIndex(where: { $0.id == item.id }) else { return false }
+        // 扣款日未知時不能記:不然會記到哨兵日期 (1970 年)。
+        guard item.hasKnownChargeDate,
+              let index = items.firstIndex(where: { $0.id == item.id }) else { return false }
         if let last = items[index].lastRecordedChargeDate,
            Calendar.current.isDate(last, inSameDayAs: item.nextChargeDate) {
             return false
@@ -570,7 +601,7 @@ final class SubscriptionStore: ObservableObject {
             expenses = decoded
         }
         expenses.append(ExpenseItem(
-            amount: item.amount, isIncome: false,
+            amount: IncomeMoney.clamped(item.amount), isIncome: false,
             category: "訂閱", note: item.name, date: item.nextChargeDate))
         if let data = try? JSONEncoder().encode(expenses) {
             UserDefaults.standard.set(data, forKey: "noah.expenses.v1")
@@ -594,7 +625,7 @@ final class SubscriptionStore: ObservableObject {
             let stale = requests.map(\.identifier)
                 .filter { $0.hasPrefix("noah.subscription.") }
             center.removePendingNotificationRequests(withIdentifiers: stale)
-            for item in current where !item.isCancelled {
+            for item in current where !item.isCancelled && item.hasKnownChargeDate {
                 Self.schedule(
                     id: "noah.subscription.charge.\(item.id.uuidString)",
                     title: "訂閱快扣款了",
@@ -788,7 +819,7 @@ enum SubscriptionTextParser {
             existing.plan = stripped
         }
         if incoming.amount > 0 {
-            existing.amount = incoming.amount
+            existing.amount = IncomeMoney.clamped(incoming.amount)
             // 帶金額的匯入筆週期以這次解析為準($890.00/年 是每年,
             // 不是舊版誤存的每月),重新匯入就修正舊錯誤。
             existing.cycle = incoming.cycle
@@ -1396,7 +1427,7 @@ enum SubscriptionTextParser {
                     match.range(at: hasCurrency ? 2 : 1), in: line),
                   let amount = Double(
                     line[amountRange].replacingOccurrences(of: ",", with: "")),
-                  amount > 0 else {
+                  amount > 0, amount <= SubscriptionItem.maxAmount else {
                 continue
             }
             var currency: String?
@@ -1557,16 +1588,31 @@ enum SubscriptionTextParser {
 // MARK: 訂閱管理頁
 
 struct SubscriptionsView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject private var store = SubscriptionStore.shared
-    @State private var showingNew = false
-    @State private var editing: SubscriptionItem?
+    /// 單一 sheet 狀態:新增/編輯/匯入確認/網頁匯入共用一個 .sheet,
+    /// 避免同一畫面掛多個 .sheet 互相擋住;網頁匯入關閉後用
+    /// onDismiss 串接跳匯入確認 (見下方 sheet 的 onDismiss)。
+    private enum ActiveSheet: Identifiable {
+        case new
+        case edit(SubscriptionItem)
+        case importConfirm
+        case webImport
+        var id: String {
+            switch self {
+            case .new: return "new"
+            case .edit(let item): return "edit-\(item.id.uuidString)"
+            case .importConfirm: return "importConfirm"
+            case .webImport: return "webImport"
+            }
+        }
+    }
+    @State private var activeSheet: ActiveSheet?
     @State private var pickerItem: PhotosPickerItem?
     @State private var importedPreview: [SubscriptionItem] = []
-    @State private var showingImportConfirm = false
     /// 網頁匯入新手提示:按「知道了」後不再顯示。
     @AppStorage("noah.subscriptions.webImportHintSeen")
     private var webImportHintSeen = false
-    @State private var showingWebImport = false
     @State private var webImportPreview: [SubscriptionItem] = []
     @State private var importIsWeb = false
     @State private var statusMessage = ""
@@ -1586,7 +1632,7 @@ struct SubscriptionsView: View {
                         subscriptionRow(item)
                     }
                 }
-                Button { showingNew = true } label: {
+                Button { activeSheet = .new } label: {
                     PinkButtonLabel(title: "手動新增訂閱", systemImage: "plus")
                 }
                 if !statusMessage.isEmpty {
@@ -1600,26 +1646,26 @@ struct SubscriptionsView: View {
         .creamPage(title: "訂閱管理")
         .helpHint(id: "subscriptions",
                   text: "Apple 不開放讀取你的訂閱清單。可以用「網頁登入匯入」在 Apple 官方頁面自行登入後解析此頁,或用截圖匯入。點訂閱卡片就能編輯。扣款前 3 天、試用到期前 2 天會提醒你。")
-        .sheet(isPresented: $showingNew) {
-            SubscriptionEditorView(item: nil)
-        }
-        .sheet(item: $editing) { item in
-            SubscriptionEditorView(item: item)
-        }
-        .sheet(isPresented: $showingImportConfirm) {
-            importConfirm
-        }
-        .sheet(isPresented: $showingWebImport, onDismiss: {
-            // 網頁 sheet 關閉後才跳確認匯入,避免兩個 sheet 互相擋住。
+        .sheet(item: $activeSheet, onDismiss: {
+            // 網頁 sheet 完全關閉後才跳確認匯入,避免兩個 sheet 互相擋住。
             if !webImportPreview.isEmpty {
                 importedPreview = webImportPreview
                 webImportPreview = []
                 importIsWeb = true
-                showingImportConfirm = true
+                activeSheet = .importConfirm
             }
-        }) {
-            SubscriptionWebImportView { parsed in
-                webImportPreview = parsed
+        }) { sheet in
+            switch sheet {
+            case .new:
+                SubscriptionEditorView(item: nil)
+            case .edit(let item):
+                SubscriptionEditorView(item: item)
+            case .importConfirm:
+                importConfirm
+            case .webImport:
+                SubscriptionWebImportView { parsed in
+                    webImportPreview = parsed
+                }
             }
         }
         .onChange(of: pickerItem) { _, newItem in
@@ -1674,7 +1720,7 @@ struct SubscriptionsView: View {
                         .foregroundStyle(summaryMonthOffset == 0
                                          ? Theme.muted.opacity(0.4)
                                          : Theme.pink)
-                        .frame(width: 32, height: 32)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1688,14 +1734,16 @@ struct SubscriptionsView: View {
                     Image(systemName: "chevron.right")
                         .font(.subheadline.bold())
                         .foregroundStyle(Theme.pink)
-                        .frame(width: 32, height: 32)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
-            Text("NT$ \(Int(store.totalProrated(inMonthContaining: summaryMonth).rounded()))")
+            Text("NT$ \(String(format: "%.0f", IncomeMoney.clamped(store.totalProrated(inMonthContaining: summaryMonth)).rounded()))")
                 .font(.title.bold())
                 .foregroundStyle(Theme.text)
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
             HStack(spacing: 8) {
                 Text("該月計入 \(store.proratedItemCount(inMonthContaining: summaryMonth)) 筆・共 \(store.items.filter { !$0.isCancelled }.count) 筆訂閱中")
                     .font(.footnote)
@@ -1706,6 +1754,8 @@ struct SubscriptionsView: View {
                     }
                     .font(.footnote.bold())
                     .foregroundStyle(Theme.pink)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
                 }
             }
         }
@@ -1720,19 +1770,26 @@ struct SubscriptionsView: View {
 
     private var updateSection: some View {
         VStack(spacing: 10) {
-            Button { showingWebImport = true } label: {
+            Button { activeSheet = .webImport } label: {
                 PinkButtonLabel(title: "網頁登入匯入", systemImage: "globe")
             }
             if !webImportHintSeen {
                 webImportHint
             }
             PhotosPicker(selection: $pickerItem, matching: .images) {
+                // 次要按鈕:深色咖色底白字 (和大按鈕一致),淺色維持框線樣式。
                 Label("截圖匯入", systemImage: "photo")
                     .font(.subheadline.bold())
-                    .foregroundStyle(Theme.pink)
-                    .frame(maxWidth: .infinity)
+                    .foregroundStyle(colorScheme == .dark ? Theme.buttonText : Theme.pink)
+                    .frame(maxWidth: .infinity, minHeight: 44)
                     .padding(.vertical, 12)
-                    .pinkBorderBox()
+                    .background(colorScheme == .dark ? Theme.buttonFill : Theme.cream)
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 16)
+                            .stroke(colorScheme == .dark ? Theme.buttonFill : Theme.pink,
+                                    lineWidth: 1.5)
+                    }
             }
         }
     }
@@ -1751,6 +1808,8 @@ struct SubscriptionsView: View {
                 Button("知道了") { webImportHintSeen = true }
                     .font(.footnote.bold())
                     .foregroundStyle(Theme.pink)
+                    .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
             }
         }
         .padding(12)
@@ -1759,50 +1818,78 @@ struct SubscriptionsView: View {
     }
 
     private func subscriptionRow(_ item: SubscriptionItem) -> some View {
+        // 整卡編輯用 Button,「記到天天記帳」是卡片內的獨立按鈕,
+        // 兩者分開不疊 onTapGesture,點內層按鈕不會同時跳編輯頁。
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text(item.name)
-                    .font(.headline)
-                    .foregroundStyle(Theme.text)
-                if item.isTrial {
-                    Text("試用中")
-                        .font(.caption2.bold())
-                        .foregroundStyle(Theme.cream)
-                        .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(Theme.yellowEye)
-                        .clipShape(Capsule())
+            Button { activeSheet = .edit(item) } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(item.name)
+                            .font(.headline)
+                            .foregroundStyle(Theme.text)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                        if item.isTrial {
+                            Text("試用中")
+                                .font(.caption2.bold())
+                                .foregroundStyle(Theme.cream)
+                                .padding(.horizontal, 8).padding(.vertical, 3)
+                                .background(Theme.yellowEye)
+                                .clipShape(Capsule())
+                                .fixedSize()
+                        }
+                        if item.isCancelled {
+                            Text("已取消")
+                                .font(.caption2.bold())
+                                .foregroundStyle(Theme.cream)
+                                .padding(.horizontal, 8).padding(.vertical, 3)
+                                .background(Theme.muted)
+                                .clipShape(Capsule())
+                                .fixedSize()
+                        }
+                        Spacer(minLength: 8)
+                        Text(item.amount > 0
+                             ? "\(item.amountText)/\(item.cycle.unitText)"
+                             : item.amountText)
+                            .font(.subheadline.bold())
+                            .foregroundStyle(Theme.pink)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
+                            .layoutPriority(1)
+                    }
+                    if let plan = item.plan, !plan.isEmpty {
+                        Text(plan)
+                            .font(.footnote)
+                            .foregroundStyle(Theme.muted)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    }
+                    Text(subscriptionDateText(item))
+                        .font(.footnote)
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
                 }
-                if item.isCancelled {
-                    Text("已取消")
-                        .font(.caption2.bold())
-                        .foregroundStyle(Theme.cream)
-                        .padding(.horizontal, 8).padding(.vertical, 3)
-                        .background(Theme.muted)
-                        .clipShape(Capsule())
-                }
-                Spacer()
-                Text(item.amount > 0
-                     ? "\(item.amountText)/\(item.cycle.unitText)"
-                     : item.amountText)
-                    .font(.subheadline.bold())
-                    .foregroundStyle(Theme.pink)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            if let plan = item.plan, !plan.isEmpty {
-                Text(plan)
-                    .font(.footnote)
-                    .foregroundStyle(Theme.muted)
-            }
-            Text(subscriptionDateText(item))
-                .font(.footnote)
-                .foregroundStyle(Theme.muted)
+            .buttonStyle(.plain)
             if item.recordToExpense && !item.isCancelled {
-                Button("記到天天記帳") {
-                    statusMessage = store.recordChargeToExpense(item)
-                        ? "已記到天天記帳"
-                        : "這一期已經記過了,不重複記"
+                if item.hasKnownChargeDate {
+                    Button("記到天天記帳") {
+                        statusMessage = store.recordChargeToExpense(item)
+                            ? "已記到天天記帳"
+                            : "這一期已經記過了,不重複記"
+                    }
+                    .font(.footnote.bold())
+                    .foregroundStyle(Theme.pink)
+                    .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                } else {
+                    Text("扣款日未知,先點卡片補上日期才能記到天天記帳")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.muted)
                 }
-                .font(.footnote.bold())
-                .foregroundStyle(Theme.pink)
             }
         }
         .padding(14)
@@ -1812,8 +1899,6 @@ struct SubscriptionsView: View {
             RoundedRectangle(cornerRadius: 16).stroke(Theme.soft, lineWidth: 1)
         }
         .opacity(item.isCancelled ? 0.65 : 1)
-        .contentShape(RoundedRectangle(cornerRadius: 16))
-        .onTapGesture { editing = item }
     }
 
     private var importConfirm: some View {
@@ -1826,6 +1911,7 @@ struct SubscriptionsView: View {
                         Text(SubscriptionTextParser.isJunkName(item.name)
                              ? (item.plan ?? item.name) : item.name)
                             .font(.headline)
+                            .lineLimit(2)
                         Text(importPreviewText(item))
                             .font(.footnote)
                             .foregroundStyle(Theme.muted)
@@ -1833,10 +1919,11 @@ struct SubscriptionsView: View {
                 }
             }
             .navigationTitle("確認匯入")
+            .tint(Theme.pink)
             .topGlassBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { showingImportConfirm = false }
+                    Button("取消") { activeSheet = nil }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("匯入") {
@@ -1845,7 +1932,7 @@ struct SubscriptionsView: View {
                             : store.mergeImported(importedPreview)
                         importIsWeb = false
                         statusMessage = "已更新 \(count) 筆訂閱"
-                        showingImportConfirm = false
+                        activeSheet = nil
                     }
                 }
             }
@@ -1882,13 +1969,19 @@ struct SubscriptionsView: View {
         let text = await SubscriptionTextParser.recognizeText(in: image)
         let parsed = SubscriptionTextParser.parse(text)
         await MainActor.run {
+            pickerItem = nil
             if parsed.isEmpty {
                 statusMessage = "截圖裡讀不到訂閱,請截設定裡的訂閱項目頁再試"
             } else {
                 importedPreview = parsed
                 importIsWeb = false
-                showingImportConfirm = true
             }
+        }
+        if !parsed.isEmpty {
+            // 等相片選擇器 (系統 sheet) 完全關閉再跳確認匯入,
+            // 不然兩個 sheet 串接會互相擋住、確認頁跳不出來。
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            await MainActor.run { activeSheet = .importConfirm }
         }
     }
 }
@@ -2109,14 +2202,20 @@ struct SubscriptionWebImportView: View {
                 HStack(spacing: 14) {
                     Button { model.webView.goBack() } label: {
                         Image(systemName: "chevron.backward")
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .disabled(!model.canGoBack)
                     Button { model.webView.goForward() } label: {
                         Image(systemName: "chevron.forward")
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     .disabled(!model.canGoForward)
                     Button { model.webView.reload() } label: {
                         Image(systemName: "arrow.clockwise")
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
                     }
                     Spacer()
                     if !statusMessage.isEmpty {
@@ -2130,6 +2229,10 @@ struct SubscriptionWebImportView: View {
                     Button { parseCurrentPage() } label: {
                         Label("解析此頁", systemImage: "doc.text.magnifyingglass")
                             .font(.subheadline.bold())
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .disabled(isParsing)
                 }
@@ -2141,6 +2244,7 @@ struct SubscriptionWebImportView: View {
                 text: "在 Apple 官方頁面自行登入(Face ID 自動填入),登入後進到訂閱列表或某個訂閱的詳情頁,再按下方「解析此頁」。密碼只在 Apple 頁面輸入,不經諾雅方舟儲存;App 只讀取頁面顯示的文字來匯入訂閱。")
             .navigationTitle("網頁登入匯入")
             .navigationBarTitleDisplayMode(.inline)
+            .tint(Theme.pink)
             .topGlassBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -2186,6 +2290,10 @@ struct SubscriptionEditorView: View {
     @State private var amountText = ""
     @State private var cycle: SubscriptionCycle = .monthly
     @State private var nextChargeDate = Date()
+    /// 是否知道下次扣款日。匯入解析不到日期的筆是未知,
+    /// 編輯時不能默默改成今天;使用者打開開關選了日期才算知道。
+    @State private var hasChargeDate = true
+    @State private var showingDeleteConfirm = false
     @State private var paymentMethod = "Apple"
     @State private var isTrial = false
     @State private var trialEndDate = Date()
@@ -2205,38 +2313,62 @@ struct SubscriptionEditorView: View {
                             Text(option.rawValue).tag(option)
                         }
                     }
-                    // 原生 DatePicker:自訂日期框的奶茶/深色底在 Form 列裡
-                    // 會變成一塊黑框,拿掉改用系統列樣式。
-                    DatePicker("下次扣款日", selection: $nextChargeDate,
-                               displayedComponents: .date)
+                    Toggle("知道下次扣款日", isOn: $hasChargeDate)
                         .tint(Theme.pink)
+                    if hasChargeDate {
+                        // 原生 DatePicker:自訂日期框的奶茶/深色底在 Form 列裡
+                        // 會變成一塊黑框,拿掉改用系統列樣式。
+                        DatePicker("下次扣款日", selection: $nextChargeDate,
+                                   displayedComponents: .date)
+                            .tint(Theme.pink)
+                    } else {
+                        Text("扣款日未知,總額照週期攤算,不會假裝是今天扣款。")
+                            .font(.footnote)
+                            .foregroundStyle(Theme.muted)
+                    }
                     TextField("付款方式,例如 Apple、信用卡", text: $paymentMethod)
                 }
                 .listRowBackground(Theme.card)
                 Section("狀態") {
                     Toggle("試用中", isOn: $isTrial)
+                        .tint(Theme.pink)
                     if isTrial {
                         DatePicker("試用到期日", selection: $trialEndDate,
                                    displayedComponents: .date)
                             .tint(Theme.pink)
                     }
                     Toggle("已取消 (到期不再扣款)", isOn: $isCancelled)
+                        .tint(Theme.pink)
                     Toggle("扣款可記到天天記帳", isOn: $recordToExpense)
+                        .tint(Theme.pink)
                 }
                 .listRowBackground(Theme.card)
-                if let item {
+                if item != nil {
                     Section {
-                        Button("刪除", role: .destructive) {
-                            SubscriptionStore.shared.delete(item)
-                            dismiss()
+                        Button("刪除這筆訂閱", role: .destructive) {
+                            showingDeleteConfirm = true
                         }
+                        .frame(minHeight: 44)
                     }
                     .listRowBackground(Theme.card)
                 }
             }
             // 奶茶色底:隱藏 Form 預設灰底,creamPage 疊奶茶底+玻璃頂欄。
             .scrollContentBackground(.hidden)
+            .scrollDismissesKeyboard(.interactively)
+            .tint(Theme.pink)
             .creamPage(title: item == nil ? "新增訂閱" : "編輯訂閱")
+            .confirmationDialog("確定要刪除這筆訂閱嗎?",
+                                isPresented: $showingDeleteConfirm,
+                                titleVisibility: .visible) {
+                Button("刪除", role: .destructive) {
+                    if let item { SubscriptionStore.shared.delete(item) }
+                    dismiss()
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("刪掉後這筆訂閱和它的扣款提醒都會消失。")
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
@@ -2251,10 +2383,12 @@ struct SubscriptionEditorView: View {
                 name = item.name
                 planText = item.plan ?? ""
                 amountText = item.amount > 0
-                    ? (item.amount == item.amount.rounded()
-                        ? String(Int(item.amount.rounded())) : String(item.amount))
+                    ? IncomeMoney.inputText(item.amount)
                     : ""
                 cycle = item.cycle
+                hasChargeDate = item.hasKnownChargeDate
+                // 未知時日期欄位先放今天當選擇起點,但 hasChargeDate=false,
+                // 存檔仍寫回未知,不會把扣款日改成今天。
                 nextChargeDate = item.hasKnownChargeDate ? item.nextChargeDate : Date()
                 paymentMethod = item.paymentMethod
                 isTrial = item.isTrial
@@ -2270,10 +2404,12 @@ struct SubscriptionEditorView: View {
         saved.name = name.trimmingCharacters(in: .whitespaces)
         let trimmedPlan = planText.trimmingCharacters(in: .whitespaces)
         saved.plan = trimmedPlan.isEmpty ? nil : trimmedPlan
-        saved.amount = Double(amountText) ?? 0
+        saved.amount = IncomeMoney.clamped(
+            Double(amountText.replacingOccurrences(of: ",", with: "")) ?? 0)
         saved.cycle = cycle
         saved.cycleIsExplicit = true
-        saved.nextChargeDate = nextChargeDate
+        saved.nextChargeDate = hasChargeDate
+            ? nextChargeDate : SubscriptionItem.unknownChargeDate
         saved.paymentMethod = paymentMethod
         saved.isTrial = isTrial
         saved.trialEndDate = isTrial ? trialEndDate : nil
@@ -2389,9 +2525,11 @@ enum WidgetSummaryWriter {
             let income = monthItems.filter(\.isIncome).reduce(0.0) { $0 + $1.amount }
             let spending = monthItems.filter { !$0.isIncome }
                 .reduce(0.0) { $0 + $1.amount }
-            result["expense"] = ["本月結餘 NT$ \(Int(balance.rounded()))",
-                                 "收入 NT$ \(Int(income.rounded()))",
-                                 "支出 NT$ \(Int(spending.rounded()))"]
+            // 不用 Int() 轉換:金額再大也不溢位閃退。
+            result["expense"] = [
+                "本月結餘 NT$ \(String(format: "%.0f", IncomeMoney.clamped(balance).rounded()))",
+                "收入 NT$ \(String(format: "%.0f", IncomeMoney.clamped(income).rounded()))",
+                "支出 NT$ \(String(format: "%.0f", IncomeMoney.clamped(spending).rounded()))"]
         } else {
             result["expense"] = ["本月記了 \(monthItems.count) 筆"]
         }
@@ -2436,7 +2574,7 @@ enum WidgetSummaryWriter {
         let active = subscriptions.items.filter { !$0.isCancelled }
             .sorted { $0.nextChargeDate < $1.nextChargeDate }
         result["subscriptions"] =
-            ["當月 NT$ \(Int(subscriptions.totalProrated(inMonthContaining: Date()).rounded()))"]
+            ["當月 NT$ \(String(format: "%.0f", IncomeMoney.clamped(subscriptions.totalProrated(inMonthContaining: Date())).rounded()))"]
             + active.prefix(4).map {
                 $0.hasKnownChargeDate
                     ? "\($0.name) \(NoahDate.text($0.nextChargeDate)) 扣款"

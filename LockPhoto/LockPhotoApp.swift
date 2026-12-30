@@ -25,6 +25,7 @@ struct RootView: View {
     var body: some View {
         ZStack {
             ContentView()
+                .scrollIndicators(.hidden)
                 .preferredColorScheme(appearance.colorScheme)
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {

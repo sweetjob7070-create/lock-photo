@@ -73,6 +73,10 @@ final class CloudSyncStore: ObservableObject {
     @Published private(set) var session: SyncSession?
     @Published private(set) var identities: [String] = []
     @Published private(set) var isSyncing = false
+    /// 登入/綁定/登出處理中:擋連點,畫面按鈕同時停用。
+    @Published private(set) var isAuthBusy = false
+    /// 驗證碼寄到哪個信箱;改了信箱就不能拿舊碼登入新信箱。
+    private var codeSentToEmail: String?
     @Published private(set) var lastSyncAt: Date?
     @Published var statusMessage = ""
     @Published var errorMessage = ""
@@ -112,6 +116,30 @@ final class CloudSyncStore: ObservableObject {
     }
 
     var isLoggedIn: Bool { session != nil }
+
+    /// 取得登入處理權;已在處理中回 false 並留下看得見的提示。
+    func acquireAuth() -> Bool {
+        guard !isAuthBusy else {
+            errorMessage = "正在處理中，請等一下，不要連點。"
+            return false
+        }
+        isAuthBusy = true
+        return true
+    }
+    func releaseAuth() { isAuthBusy = false }
+
+    /// 信箱先在本機驗格式,打錯直接提示,不浪費寄信額度。
+    private func validatedEmail(_ raw: String) -> String? {
+        let email = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let parts = email.split(separator: "@")
+        guard parts.count == 2, !parts[0].isEmpty,
+              parts[1].contains("."), !email.contains(" ") else {
+            errorMessage = "信箱格式不對，請檢查有沒有打錯（例如 name@example.com）。"
+            return nil
+        }
+        return email
+    }
 
     // App 啟動/回前景呼叫：自動同步 + 監聽本機變更。
     func start() {
@@ -166,7 +194,14 @@ final class CloudSyncStore: ObservableObject {
         if let body {
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
-        let (data, response) = try await URLSession.shared.data(for: req)
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(for: req)
+        } catch let error as URLError {
+            throw SyncAPIError(
+                message: "連線失敗（\(error.localizedDescription)），請檢查網路後再試。")
+        }
         guard let http = response as? HTTPURLResponse else {
             throw SyncAPIError(message: "連線失敗，請檢查網路")
         }
@@ -197,6 +232,21 @@ final class CloudSyncStore: ObservableObject {
         }
         if raw.contains("Token has expired") || raw.contains("invalid") && raw.contains("otp") {
             return "驗證碼不對或已過期，請重新取得。"
+        }
+        if raw.contains("over_email_send_rate_limit")
+            || raw.contains("email rate limit") {
+            return "寄信太頻繁，請等一小時再試（免費寄信額度很低）。"
+        }
+        if raw.contains("email_address_invalid")
+            || raw.contains("invalid email") {
+            return "信箱格式不對，請檢查有沒有打錯。"
+        }
+        if raw.contains("otp_expired") {
+            return "驗證碼已過期，請重新寄一組。"
+        }
+        if raw.contains("user_already_exists")
+            || raw.contains("already registered") {
+            return "這個信箱已經註冊過了，請直接用驗證碼登入。"
         }
         if raw.contains("rate limit") || status == 429 {
             return "寄信太頻繁，請等一小時再試（免費寄信額度很低）。"
@@ -252,21 +302,40 @@ final class CloudSyncStore: ObservableObject {
     // MARK: 信箱驗證碼
 
     func sendEmailCode(email: String) async {
+        guard acquireAuth() else { return }
+        defer { releaseAuth() }
         errorMessage = ""; statusMessage = ""
+        guard let email = validatedEmail(email) else { return }
         do {
             _ = try await request("POST", path: "/auth/v1/otp",
                                   body: ["email": email, "create_user": true])
-            statusMessage = "驗證碼已寄到信箱，輸入後登入。"
+            codeSentToEmail = email
+            statusMessage = "驗證碼已寄到 \(email)，輸入後登入。"
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 
     func verifyEmailCode(email: String, code: String) async {
+        guard acquireAuth() else { return }
+        defer { releaseAuth() }
         errorMessage = ""; statusMessage = ""
+        guard let email = validatedEmail(email) else { return }
+        // 信箱改過就不能用舊碼:先講清楚,不要讓伺服器回看不懂的錯誤。
+        if let sentTo = codeSentToEmail, sentTo != email {
+            errorMessage = "信箱改過了，驗證碼是寄到 \(sentTo) 的。請按「重新寄驗證碼」寄到新信箱再登入。"
+            codeSentToEmail = nil
+            return
+        }
+        let code = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (6...8).contains(code.count), code.allSatisfy(\.isNumber) else {
+            errorMessage = "驗證碼不對，請輸入信箱裡收到的數字驗證碼。"
+            return
+        }
         do {
             let data = try await request("POST", path: "/auth/v1/verify",
                                          body: ["type": "email", "email": email, "token": code])
+            codeSentToEmail = nil
             await adoptSession(try parseSession(data))
             statusMessage = "登入成功，資料已同步。"
         } catch {
@@ -276,11 +345,14 @@ final class CloudSyncStore: ObservableObject {
 
     // 已登入時綁信箱：更新帳號信箱，Supabase 寄確認信。
     func linkEmail(email: String) async {
+        guard acquireAuth() else { return }
+        defer { releaseAuth() }
         errorMessage = ""; statusMessage = ""
+        guard let email = validatedEmail(email) else { return }
         do {
             _ = try await request("PUT", path: "/auth/v1/user",
                                   body: ["email": email], authorized: true)
-            statusMessage = "確認信已寄出，點信裡的連結完成綁定。"
+            statusMessage = "確認信已寄到 \(email)，點信裡的連結完成綁定。"
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -288,7 +360,12 @@ final class CloudSyncStore: ObservableObject {
 
     // MARK: Apple 登入（native id_token）
 
-    func signInWithApple(idToken: String, nonce: String, linking: Bool) async {
+    func signInWithApple(idToken: String, nonce: String, linking: Bool,
+                         alreadyBusy: Bool = false) async {
+        if !alreadyBusy {
+            guard acquireAuth() else { return }
+        }
+        defer { releaseAuth() }
         errorMessage = ""; statusMessage = ""
         do {
             let path = linking ? "/auth/v1/user/identities" : "/auth/v1/token"
@@ -306,14 +383,19 @@ final class CloudSyncStore: ObservableObject {
                 statusMessage = "登入成功，資料已同步。"
             }
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = "Apple \(linking ? "綁定" : "登入")失敗：\(error.localizedDescription)"
         }
     }
 
     // MARK: Google / LINE（Supabase OAuth 網頁流程 + PKCE）
 
     func signInWithOAuth(provider: String, linking: Bool) async {
+        guard acquireAuth() else { return }
+        defer { releaseAuth() }
         errorMessage = ""; statusMessage = ""
+        let providerName = provider == AuthConfig.lineProviderSlug
+            ? "LINE" : (provider == "google" ? "Google" : provider)
+        statusMessage = "正在開啟 \(providerName) \(linking ? "綁定" : "登入")頁面…"
         let verifier = Self.randomURLSafeString(length: 64)
         let challenge = Self.pkceChallenge(verifier: verifier)
         do {
@@ -347,9 +429,16 @@ final class CloudSyncStore: ObservableObject {
                 authorizeURL = url
             }
             let callback = try await WebAuthSession.shared.start(url: authorizeURL, scheme: "noahark")
-            guard let code = URLComponents(url: callback, resolvingAgainstBaseURL: false)?
-                .queryItems?.first(where: { $0.name == "code" })?.value else {
-                throw SyncAPIError(message: "登入未完成")
+            let queryItems = URLComponents(url: callback, resolvingAgainstBaseURL: false)?
+                .queryItems ?? []
+            // OAuth 失敗會帶 error 回來,把原因講出來,不要只說未完成。
+            if let oauthError = queryItems.first(where: {
+                $0.name == "error_description" || $0.name == "error"
+            })?.value, !oauthError.isEmpty {
+                throw SyncAPIError(message: oauthError)
+            }
+            guard let code = queryItems.first(where: { $0.name == "code" })?.value else {
+                throw SyncAPIError(message: "沒有拿到登入授權，請再試一次。")
             }
             let data = try await request(
                 "POST", path: "/auth/v1/token",
@@ -357,9 +446,12 @@ final class CloudSyncStore: ObservableObject {
                 body: ["auth_code": code, "code_verifier": verifier]
             )
             await adoptSession(try parseSession(data))
-            statusMessage = linking ? "綁定完成。" : "登入成功，資料已同步。"
+            statusMessage = linking
+                ? "\(providerName) 綁定完成。"
+                : "\(providerName) 登入成功，資料已同步。"
         } catch {
-            errorMessage = error.localizedDescription
+            statusMessage = ""
+            errorMessage = "\(providerName) \(linking ? "綁定" : "登入")失敗：\(error.localizedDescription)"
         }
     }
 
@@ -397,11 +489,21 @@ final class CloudSyncStore: ObservableObject {
     }
 
     func signOut() async {
-        _ = try? await request("POST", path: "/auth/v1/logout", authorized: true)
+        guard acquireAuth() else { return }
+        defer { releaseAuth() }
+        var serverLogoutFailed = false
+        do {
+            _ = try await request("POST", path: "/auth/v1/logout", authorized: true)
+        } catch {
+            serverLogoutFailed = true
+        }
         session = nil
         identities = []
+        codeSentToEmail = nil
         SyncKeychain.clear()
-        statusMessage = "已登出，回到訪客模式，本機資料還在。"
+        statusMessage = serverLogoutFailed
+            ? "已在本機登出（伺服器登出沒成功，可能是沒網路），回到訪客模式，本機資料還在。"
+            : "已登出，回到訪客模式，本機資料還在。"
         errorMessage = ""
     }
 
@@ -432,7 +534,14 @@ final class CloudSyncStore: ObservableObject {
     }
 
     func syncNow(manual: Bool) async {
-        guard let current = session, !isSyncing else { return }
+        guard let current = session else {
+            if manual { errorMessage = "還沒登入，訪客模式不用同步，本機資料照常用。" }
+            return
+        }
+        guard !isSyncing else {
+            if manual { statusMessage = "正在同步中，等一下就好。" }
+            return
+        }
         if current.expiresAt < Date().addingTimeInterval(60) {
             _ = try? await refreshSession()
         }
@@ -564,12 +673,24 @@ final class WebAuthSession: NSObject, ASWebAuthenticationPresentationContextProv
     private var session: ASWebAuthenticationSession?
 
     func start(url: URL, scheme: String) async throws -> URL {
-        try await withCheckedThrowingContinuation { continuation in
+        // 連點不能開兩個登入頁面,第二次直接擋下。
+        guard session == nil else {
+            throw SyncAPIError(message: "登入頁面已經開著了，請先完成或關掉它。")
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            var resumed = false
             let authSession = ASWebAuthenticationSession(
                 url: url, callbackURLScheme: scheme
-            ) { callbackURL, error in
+            ) { [weak self] callbackURL, error in
+                self?.session = nil
+                guard !resumed else { return }
+                resumed = true
                 if let callbackURL {
                     continuation.resume(returning: callbackURL)
+                } else if let authError = error as? ASWebAuthenticationSessionError,
+                          authError.code == .canceledLogin {
+                    continuation.resume(throwing: SyncAPIError(
+                        message: "已取消登入。"))
                 } else {
                     continuation.resume(throwing: SyncAPIError(
                         message: error?.localizedDescription ?? "登入已取消"))
@@ -579,7 +700,11 @@ final class WebAuthSession: NSObject, ASWebAuthenticationPresentationContextProv
             authSession.prefersEphemeralWebBrowserSession = false
             session = authSession
             if !authSession.start() {
-                continuation.resume(throwing: SyncAPIError(message: "無法開啟登入頁面"))
+                session = nil
+                guard !resumed else { return }
+                resumed = true
+                continuation.resume(throwing: SyncAPIError(
+                    message: "無法開啟登入頁面，請再試一次。"))
             }
         }
     }
@@ -602,6 +727,9 @@ final class AppleSignInCoordinator: NSObject, ASAuthorizationControllerDelegate,
     private var linking = false
 
     func start(linking: Bool) {
+        guard CloudSyncStore.shared.acquireAuth() else { return }
+        CloudSyncStore.shared.errorMessage = ""
+        CloudSyncStore.shared.statusMessage = "正在開啟 Apple 登入…"
         self.linking = linking
         nonce = (0..<32).map { _ in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".randomElement()! }
             .map(String.init).joined()
@@ -622,20 +750,30 @@ final class AppleSignInCoordinator: NSObject, ASAuthorizationControllerDelegate,
         guard let credential = authorization.credential as? ASAuthorizationAppleIDCredential,
               let tokenData = credential.identityToken,
               let idToken = String(data: tokenData, encoding: .utf8) else {
-            CloudSyncStore.shared.errorMessage = "Apple 登入失敗"
+            CloudSyncStore.shared.releaseAuth()
+            CloudSyncStore.shared.statusMessage = ""
+            CloudSyncStore.shared.errorMessage = "Apple 登入失敗：沒有拿到登入憑證，請再試一次。"
             return
         }
         let rawNonce = nonce
         let isLinking = linking
         Task { await CloudSyncStore.shared.signInWithApple(
-            idToken: idToken, nonce: rawNonce, linking: isLinking) }
+            idToken: idToken, nonce: rawNonce, linking: isLinking,
+            alreadyBusy: true) }
     }
 
     func authorizationController(
         controller: ASAuthorizationController, didCompleteWithError error: Error
     ) {
-        CloudSyncStore.shared.errorMessage =
-            "Apple 登入失敗：\(error.localizedDescription)（若持續失敗，可能是 App 尚未開啟 Sign in with Apple 權限）"
+        CloudSyncStore.shared.releaseAuth()
+        CloudSyncStore.shared.statusMessage = ""
+        if let authError = error as? ASAuthorizationError,
+           authError.code == .canceled {
+            CloudSyncStore.shared.errorMessage = "已取消 Apple 登入。"
+        } else {
+            CloudSyncStore.shared.errorMessage =
+                "Apple 登入失敗：\(error.localizedDescription)（若持續失敗，可能是 App 尚未開啟 Sign in with Apple 權限）"
+        }
     }
 
     func presentationAnchor(for controller: ASAuthorizationController) -> ASPresentationAnchor {
@@ -654,22 +792,36 @@ struct AccountSyncView: View {
     @State private var email = ""
     @State private var code = ""
     @State private var codeSent = false
+    @State private var linkEmailText = ""
+    @State private var showingSignOutConfirmation = false
 
     private var background: Color { Theme.cream } // 深色統一帶咖黑,不用純黑
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
+                if sync.isAuthBusy {
+                    Text("處理中，請等一下…")
+                        .font(.subheadline.bold()).foregroundStyle(Theme.pink)
+                }
+                if !sync.errorMessage.isEmpty {
+                    Text(sync.errorMessage)
+                        .font(.subheadline.bold()).foregroundStyle(Theme.nosePink)
+                        .padding()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 12)
+                                .stroke(Theme.nosePink, lineWidth: 1.5)
+                        }
+                }
+                if !sync.statusMessage.isEmpty {
+                    Text(sync.statusMessage)
+                        .font(.subheadline).foregroundStyle(Theme.pink)
+                }
                 if sync.isLoggedIn {
                     loggedInSection
                 } else {
                     guestSection
-                }
-                if !sync.statusMessage.isEmpty {
-                    Text(sync.statusMessage).font(.subheadline).foregroundStyle(Theme.pink)
-                }
-                if !sync.errorMessage.isEmpty {
-                    Text(sync.errorMessage).font(.subheadline).foregroundStyle(Theme.nosePink)
                 }
                 Text("同步範圍：習慣、記帳、購物、庫存、經期、手帳、紀念日、訂閱管理、首頁設定等文字資料。今日片段與保險箱加密方式跨裝置還沒定，先不同步；照片影片之後再同步。")
                     .font(.footnote)
@@ -700,16 +852,27 @@ struct AccountSyncView: View {
                 .keyboardType(.emailAddress)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+                .foregroundStyle(Theme.pink)
                 .padding()
                 .overlay { RoundedRectangle(cornerRadius: 12).stroke(Theme.pink, lineWidth: 1.5) }
+                .onChange(of: email) { _, _ in
+                    // 信箱改了,舊驗證碼作廢,要重新寄到新信箱。
+                    if codeSent {
+                        codeSent = false
+                        code = ""
+                    }
+                }
             if codeSent {
                 TextField("驗證碼", text: $code)
                     .keyboardType(.numberPad)
+                    .foregroundStyle(Theme.pink)
                     .padding()
                     .overlay { RoundedRectangle(cornerRadius: 12).stroke(Theme.pink, lineWidth: 1.5) }
                 Button {
                     Task { await sync.verifyEmailCode(email: email, code: code) }
                 } label: { PinkButtonLabel(title: "驗證碼登入", systemImage: "envelope") }
+                .disabled(sync.isAuthBusy)
+                .opacity(sync.isAuthBusy ? 0.5 : 1)
             }
             Button {
                 Task {
@@ -720,10 +883,14 @@ struct AccountSyncView: View {
                 PinkButtonLabel(title: codeSent ? "重新寄驗證碼" : "寄驗證碼到信箱",
                                 systemImage: "paperplane")
             }
+            .disabled(sync.isAuthBusy)
+            .opacity(sync.isAuthBusy ? 0.5 : 1)
 
             Button {
                 AppleSignInCoordinator.shared.start(linking: false)
             } label: { PinkButtonLabel(title: "使用 Apple 登入", systemImage: "apple.logo") }
+            .disabled(sync.isAuthBusy)
+            .opacity(sync.isAuthBusy ? 0.5 : 1)
 
             Button {
                 Task { await sync.signInWithOAuth(provider: "google", linking: false) }
@@ -732,8 +899,8 @@ struct AccountSyncView: View {
                     title: AuthConfig.googleProviderConfigured ? "使用 Google 登入" : "Google 登入（設定中）",
                     systemImage: "g.circle")
             }
-            .disabled(!AuthConfig.googleProviderConfigured)
-            .opacity(AuthConfig.googleProviderConfigured ? 1 : 0.5)
+            .disabled(!AuthConfig.googleProviderConfigured || sync.isAuthBusy)
+            .opacity(AuthConfig.googleProviderConfigured && !sync.isAuthBusy ? 1 : 0.5)
 
             Button {
                 Task { await sync.signInWithOAuth(provider: AuthConfig.lineProviderSlug, linking: false) }
@@ -742,8 +909,8 @@ struct AccountSyncView: View {
                     title: AuthConfig.lineProviderConfigured ? "使用 LINE 登入" : "LINE 登入（設定中）",
                     systemImage: "message")
             }
-            .disabled(!AuthConfig.lineProviderConfigured)
-            .opacity(AuthConfig.lineProviderConfigured ? 1 : 0.5)
+            .disabled(!AuthConfig.lineProviderConfigured || sync.isAuthBusy)
+            .opacity(AuthConfig.lineProviderConfigured && !sync.isAuthBusy ? 1 : 0.5)
         }
     }
 
@@ -764,7 +931,8 @@ struct AccountSyncView: View {
                 PinkButtonLabel(title: sync.isSyncing ? "同步中…" : "立即同步",
                                 systemImage: "arrow.triangle.2.circlepath")
             }
-            .disabled(sync.isSyncing)
+            .disabled(sync.isSyncing || sync.isAuthBusy)
+            .opacity(sync.isSyncing || sync.isAuthBusy ? 0.5 : 1)
 
             Divider()
             Text("綁定登入方式").font(.headline).foregroundStyle(Theme.pink)
@@ -773,21 +941,26 @@ struct AccountSyncView: View {
 
             identityRow(name: "信箱", provider: "email") {
                 VStack(alignment: .leading, spacing: 8) {
-                    TextField("要綁定的電子郵件", text: $email)
+                    TextField("要綁定的電子郵件", text: $linkEmailText)
                         .keyboardType(.emailAddress)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .foregroundStyle(Theme.pink)
                         .padding()
                         .overlay { RoundedRectangle(cornerRadius: 12).stroke(Theme.pink, lineWidth: 1.5) }
                     Button {
-                        Task { await sync.linkEmail(email: email) }
+                        Task { await sync.linkEmail(email: linkEmailText) }
                     } label: { PinkButtonLabel(title: "綁定信箱", systemImage: "envelope") }
+                    .disabled(sync.isAuthBusy)
+                    .opacity(sync.isAuthBusy ? 0.5 : 1)
                 }
             }
             identityRow(name: "Apple", provider: "apple") {
                 Button {
                     AppleSignInCoordinator.shared.start(linking: true)
                 } label: { PinkButtonLabel(title: "綁定 Apple", systemImage: "apple.logo") }
+                .disabled(sync.isAuthBusy)
+                .opacity(sync.isAuthBusy ? 0.5 : 1)
             }
             identityRow(name: "Google", provider: "google") {
                 Button {
@@ -797,8 +970,8 @@ struct AccountSyncView: View {
                         title: AuthConfig.googleProviderConfigured ? "綁定 Google" : "Google（設定中）",
                         systemImage: "g.circle")
                 }
-                .disabled(!AuthConfig.googleProviderConfigured)
-                .opacity(AuthConfig.googleProviderConfigured ? 1 : 0.5)
+                .disabled(!AuthConfig.googleProviderConfigured || sync.isAuthBusy)
+                .opacity(AuthConfig.googleProviderConfigured && !sync.isAuthBusy ? 1 : 0.5)
             }
             identityRow(name: "LINE", provider: AuthConfig.lineProviderSlug) {
                 Button {
@@ -808,8 +981,8 @@ struct AccountSyncView: View {
                         title: AuthConfig.lineProviderConfigured ? "綁定 LINE" : "LINE（設定中）",
                         systemImage: "message")
                 }
-                .disabled(!AuthConfig.lineProviderConfigured)
-                .opacity(AuthConfig.lineProviderConfigured ? 1 : 0.5)
+                .disabled(!AuthConfig.lineProviderConfigured || sync.isAuthBusy)
+                .opacity(AuthConfig.lineProviderConfigured && !sync.isAuthBusy ? 1 : 0.5)
             }
 
             if sync.conflictBackupCount > 0 {
@@ -818,8 +991,22 @@ struct AccountSyncView: View {
             }
 
             Button(role: .destructive) {
-                Task { await sync.signOut() }
+                showingSignOutConfirmation = true
             } label: { PinkButtonLabel(title: "登出（回訪客模式）", systemImage: "rectangle.portrait.and.arrow.right") }
+            .disabled(sync.isAuthBusy)
+            .opacity(sync.isAuthBusy ? 0.5 : 1)
+            .confirmationDialog(
+                "確定要登出嗎？",
+                isPresented: $showingSignOutConfirmation,
+                titleVisibility: .visible
+            ) {
+                Button("登出", role: .destructive) {
+                    Task { await sync.signOut() }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("登出後回到訪客模式，本機資料還在，不會被刪掉。之後重新登入會再同步。")
+            }
         }
     }
 
@@ -858,6 +1045,8 @@ struct ContactDeveloperView: View {
     @State private var draft = ""
     @State private var messages: [FeedbackMessage] = []
     @State private var localStatus = ""
+    @State private var localStatusIsError = false
+    @State private var isSending = false
 
     private var background: Color { Theme.cream } // 深色統一帶咖黑,不用純黑
 
@@ -871,13 +1060,23 @@ struct ContactDeveloperView: View {
                     TextEditor(text: $draft)
                         .frame(minHeight: 110)
                         .padding(8)
+                        .foregroundStyle(Theme.pink)
+                        .scrollContentBackground(.hidden)
+                        .background(Theme.card)
                         .overlay { RoundedRectangle(cornerRadius: 12).stroke(Theme.pink, lineWidth: 1.5) }
                     Button {
                         Task { await send() }
-                    } label: { PinkButtonLabel(title: "送出給開發者", systemImage: "paperplane") }
-                        .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    } label: {
+                        PinkButtonLabel(title: isSending ? "送出中…" : "送出給開發者",
+                                        systemImage: "paperplane")
+                    }
+                    .disabled(isSending)
+                    .opacity(isSending ? 0.5 : 1)
                     if !localStatus.isEmpty {
-                        Text(localStatus).font(.footnote).foregroundStyle(Theme.pink)
+                        Text(localStatus)
+                            .font(.footnote.bold())
+                            .foregroundStyle(localStatusIsError
+                                             ? Theme.nosePink : Theme.accent)
                     }
                     ForEach(messages) { message in
                         VStack(alignment: .leading, spacing: 6) {
@@ -919,21 +1118,37 @@ struct ContactDeveloperView: View {
                 ])
             messages = (try? JSONDecoder().decode([FeedbackMessage].self, from: data)) ?? []
         } catch {
-            localStatus = error.localizedDescription
+            localStatus = "讀不到之前的意見：\(error.localizedDescription)"
+            localStatusIsError = true
         }
     }
 
     private func send() async {
-        guard let userID = sync.session?.userID else { return }
+        guard !isSending else { return }
+        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            localStatus = "還沒寫內容，先寫一點再送出。"
+            localStatusIsError = true
+            return
+        }
+        guard let userID = sync.session?.userID else {
+            localStatus = "還沒登入，先到「帳號與同步」登入再送意見。"
+            localStatusIsError = true
+            return
+        }
+        isSending = true
+        defer { isSending = false }
         do {
             _ = try await sync.restData(
                 method: "POST", path: "/rest/v1/feedback_messages",
-                body: ["user_id": userID, "content": draft, "status": "open"])
+                body: ["user_id": userID, "content": trimmed, "status": "open"])
             draft = ""
             localStatus = "已送出，開發者回覆會顯示在這裡。"
+            localStatusIsError = false
             await load()
         } catch {
-            localStatus = error.localizedDescription
+            localStatus = "送出失敗，內容還在，沒有被清掉：\(error.localizedDescription)"
+            localStatusIsError = true
         }
     }
 }
@@ -946,6 +1161,8 @@ struct LineRecordView: View {
     @State private var code = ""
     @State private var bound = false
     @State private var localStatus = ""
+    @State private var localStatusIsError = false
+    @State private var isMakingCode = false
 
     private var background: Color { Theme.cream } // 深色統一帶咖黑,不用純黑
 
@@ -963,14 +1180,22 @@ struct LineRecordView: View {
                 } else {
                     Button {
                         Task { await makeCode() }
-                    } label: { PinkButtonLabel(title: "產生綁定碼", systemImage: "number") }
+                    } label: {
+                        PinkButtonLabel(title: isMakingCode ? "產生中…" : "產生綁定碼",
+                                        systemImage: "number")
+                    }
+                    .disabled(isMakingCode)
+                    .opacity(isMakingCode ? 0.5 : 1)
                     if !code.isEmpty {
                         Text("在 LINE 官方帳號聊天室傳：綁定 \(code)\n綁定碼 10 分鐘內有效。")
                             .font(.headline).foregroundStyle(Theme.pink)
                     }
                 }
                 if !localStatus.isEmpty {
-                    Text(localStatus).font(.footnote).foregroundStyle(Theme.pink)
+                    Text(localStatus)
+                        .font(.footnote.bold())
+                        .foregroundStyle(localStatusIsError
+                                         ? Theme.nosePink : Theme.accent)
                 }
                 Color.clear.frame(height: 120)
             }
@@ -987,17 +1212,29 @@ struct LineRecordView: View {
 
     private func checkBound() async {
         guard let userID = sync.session?.userID else { return }
-        if let data = try? await sync.restData(
-            path: "/rest/v1/line_bindings",
-            query: [URLQueryItem(name: "user_id", value: "eq.\(userID)"),
-                    URLQueryItem(name: "select", value: "user_id")]),
-           let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+        do {
+            let data = try await sync.restData(
+                path: "/rest/v1/line_bindings",
+                query: [URLQueryItem(name: "user_id", value: "eq.\(userID)"),
+                        URLQueryItem(name: "select", value: "user_id")])
+            let rows = (try? JSONSerialization.jsonObject(with: data)
+                as? [[String: Any]]) ?? []
             bound = !rows.isEmpty
+        } catch {
+            localStatus = "查不到 LINE 綁定狀態：\(error.localizedDescription)。網路恢復後重新進這一頁再看。"
+            localStatusIsError = true
         }
     }
 
     private func makeCode() async {
-        guard let userID = sync.session?.userID else { return }
+        guard !isMakingCode else { return }
+        guard let userID = sync.session?.userID else {
+            localStatus = "還沒登入，先到「帳號與同步」登入才能綁定 LINE。"
+            localStatusIsError = true
+            return
+        }
+        isMakingCode = true
+        defer { isMakingCode = false }
         let newCode = String(format: "%06d", Int.random(in: 0...999999))
         let expiry = ISO8601DateFormatter().string(from: Date().addingTimeInterval(600))
         do {
@@ -1005,9 +1242,12 @@ struct LineRecordView: View {
                 method: "POST", path: "/rest/v1/line_link_codes",
                 body: ["code": newCode, "user_id": userID, "expires_at": expiry])
             code = newCode
-            localStatus = ""
+            localStatus = "綁定碼已產生，10 分鐘內在 LINE 傳「綁定 \(newCode)」。"
+            localStatusIsError = false
         } catch {
-            localStatus = error.localizedDescription
+            code = ""
+            localStatus = "綁定碼產生失敗：\(error.localizedDescription)。請檢查網路後再按一次。"
+            localStatusIsError = true
         }
     }
 }

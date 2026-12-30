@@ -1040,6 +1040,8 @@ struct LockPINSetupView: View {
         }
         .font(.footnote.bold())
         .foregroundStyle(Theme.pink)
+        .frame(minWidth: 44, minHeight: 44)
+        .contentShape(Rectangle())
     }
 
     @ViewBuilder
@@ -1105,6 +1107,8 @@ struct LockPINSetupView: View {
             }
             .font(.footnote.bold())
             .foregroundStyle(Theme.pink)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
         }
     }
 
@@ -1234,6 +1238,8 @@ struct LockVerifyView: View {
                 Button("取消") { onCancel() }
                     .font(.subheadline.bold())
                     .foregroundStyle(Theme.pink)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
                     .padding(.bottom, 24)
             }
         }
@@ -1294,6 +1300,9 @@ struct LockPromptModifier: ViewModifier {
 
     @State private var showPrompt = false
     @State private var showSetup = false
+    /// alert 按「現在設定」時先記著,alert 完全關閉後才跳 sheet,
+    /// 不然 alert 和 sheet 串接會互相擋住、設定頁跳不出來。
+    @State private var pendingSetup = false
 
     init(feature: LockableFeature, store: LockSettingsStore = .shared) {
         self.feature = feature
@@ -1310,7 +1319,7 @@ struct LockPromptModifier: ViewModifier {
             .alert(feature.displayName, isPresented: $showPrompt) {
                 Button("現在設定") {
                     store.markPromptedThisSession(feature)
-                    showSetup = true
+                    pendingSetup = true
                 }
                 Button("以後再說", role: .cancel) {
                     store.markPromptedThisSession(feature)
@@ -1321,6 +1330,15 @@ struct LockPromptModifier: ViewModifier {
             } message: {
                 Text("這個功能可以上鎖，要設定嗎?")
             }
+            .onChange(of: showPrompt) { _, isShowing in
+                if !isShowing, pendingSetup {
+                    pendingSetup = false
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 400_000_000)
+                        showSetup = true
+                    }
+                }
+            }
             .sheet(isPresented: $showSetup) {
                 NavigationStack {
                     LockPINSetupView(feature: feature, store: store) {
@@ -1330,6 +1348,7 @@ struct LockPromptModifier: ViewModifier {
                         ToolbarItem(placement: .cancellationAction) {
                             Button("取消") { showSetup = false }
                                 .foregroundStyle(Theme.pink)
+                                .frame(minWidth: 44, minHeight: 44)
                         }
                     }
                 }
@@ -1353,16 +1372,33 @@ extension View {
 struct LockSettingsView: View {
     @ObservedObject var store: LockSettingsStore
 
-    @State private var setupFeature: LockableFeature?
-    @State private var changeFeature: LockableFeature?
-    @State private var disableFeature: LockableFeature?
-    @State private var deleteFeature: LockableFeature?
+    /// 單一 sheet 狀態:設定/換密碼/驗證/刪除/關閉共用一個 .sheet,
+    /// 避免同一畫面掛六個 .sheet 互相擋住。
+    private enum ActiveSheet: Identifiable {
+        case newSharedPIN
+        case setup(LockableFeature)
+        case change(LockableFeature)
+        case modeVerify(LockableFeature)
+        case deletePIN(LockableFeature)
+        case disable(LockableFeature)
+        var id: String {
+            switch self {
+            case .newSharedPIN: return "newSharedPIN"
+            case .setup(let f): return "setup-\(f.id)"
+            case .change(let f): return "change-\(f.id)"
+            case .modeVerify(let f): return "modeVerify-\(f.id)"
+            case .deletePIN(let f): return "delete-\(f.id)"
+            case .disable(let f): return "disable-\(f.id)"
+            }
+        }
+    }
+    @State private var activeSheet: ActiveSheet?
     @State private var pendingSharedSources: [LockableFeature] = []
     @State private var pendingMode: LockPINMode?
-    @State private var modeVerifyFeature: LockableFeature?
     @State private var modeChangeVerified = false
     @State private var showSharedSourcePicker = false
-    @State private var showNewSharedPIN = false
+    /// 確認對話框按「設定新密碼」先記著,對話框關閉後才跳 sheet 串接。
+    @State private var pendingNewSharedPIN = false
     @State private var message = ""
 
     init(store: LockSettingsStore = .shared) {
@@ -1389,9 +1425,11 @@ struct LockSettingsView: View {
 
                 if store.pinMode == .shared,
                    let first = LockableFeature.allCases.first(where: { store.hasPIN(for: $0) }) {
-                    Button("換統一密碼") { changeFeature = first }
+                    Button("換統一密碼") { activeSheet = .change(first) }
                         .font(.footnote.bold())
                         .foregroundStyle(Theme.pink)
+                        .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                        .contentShape(Rectangle())
                         .listRowBackground(Theme.cream)
                 }
             } header: {
@@ -1444,7 +1482,7 @@ struct LockSettingsView: View {
             isPresented: $showSharedSourcePicker,
             titleVisibility: .visible
         ) {
-            Button("設定新密碼") { showNewSharedPIN = true }
+            Button("設定新密碼") { pendingNewSharedPIN = true }
             ForEach(pendingSharedSources) { source in
                 Button("用\(source.displayName)的密碼") {
                     if store.useSharedPIN(from: source) {
@@ -1460,127 +1498,105 @@ struct LockSettingsView: View {
         } message: {
             Text("改成統一密碼後，其他功能原本的密碼就不能用了。")
         }
-        .sheet(isPresented: $showNewSharedPIN) {
-            NavigationStack {
-                LockPINSetupView(
-                    feature: pendingSharedSources.first ?? .diary,
-                    store: store,
-                    showsSameAsOtherChoice: false,
-                    setsSharedPIN: true
-                ) {
-                    showNewSharedPIN = false
-                    message = "已改成統一密碼，全部功能都用新密碼"
-                }
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("取消") { showNewSharedPIN = false }
-                            .foregroundStyle(Theme.pink)
-                    }
+        .onChange(of: showSharedSourcePicker) { _, isShowing in
+            if !isShowing, pendingNewSharedPIN {
+                pendingNewSharedPIN = false
+                Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 400_000_000)
+                    activeSheet = .newSharedPIN
                 }
             }
         }
-        .sheet(item: $setupFeature) { feature in
-            NavigationStack {
-                LockPINSetupView(feature: feature, store: store) {
-                    setupFeature = nil
-                }
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("取消") { setupFeature = nil }
-                            .foregroundStyle(Theme.pink)
-                    }
-                }
-            }
-        }
-        .sheet(item: $changeFeature) { feature in
-            NavigationStack {
-                LockChangePINView(
-                    feature: feature,
-                    store: store,
-                    onComplete: { changeFeature = nil },
-                    onCancel: { changeFeature = nil }
-                )
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("取消") { changeFeature = nil }
-                            .foregroundStyle(Theme.pink)
-                    }
-                }
-            }
-        }
-        .sheet(item: $modeVerifyFeature, onDismiss: {
+        .sheet(item: $activeSheet, onDismiss: {
+            // 切換密碼方式驗證通過後,sheet 完全關閉才套用模式變更
+            // (可能再跳統一密碼來源對話框,串接不重疊)。
             if modeChangeVerified, let pendingMode {
                 modeChangeVerified = false
                 self.pendingMode = nil
                 applyModeChange(pendingMode)
             }
-        }) { feature in
+        }) { sheet in
             NavigationStack {
-                LockVerifyView(
-                    feature: feature,
-                    store: store,
-                    title: "切換密碼方式前，先驗證密碼",
-                    onVerified: {
-                        modeChangeVerified = true
-                        modeVerifyFeature = nil
-                    },
-                    onCancel: {
-                        pendingMode = nil
-                        modeVerifyFeature = nil
-                    }
-                )
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("取消") {
-                            pendingMode = nil
-                            modeVerifyFeature = nil
+                sheetContent(sheet)
+                    .tint(Theme.pink)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("取消") {
+                                if case .modeVerify = sheet {
+                                    pendingMode = nil
+                                }
+                                activeSheet = nil
+                            }
+                            .foregroundStyle(Theme.pink)
+                            .frame(minWidth: 44, minHeight: 44)
                         }
-                        .foregroundStyle(Theme.pink)
                     }
-                }
             }
         }
-        .sheet(item: $deleteFeature) { feature in
-            NavigationStack {
-                LockVerifyView(
-                    feature: feature,
-                    store: store,
-                    title: "刪除\(feature.displayName)密碼前，先驗證密碼",
-                    onVerified: {
-                        store.removePerFeaturePIN(feature)
-                        store.setLockEnabled(false, for: feature)
-                        deleteFeature = nil
-                        message = "已刪除\(feature.displayName)的密碼"
-                    },
-                    onCancel: { deleteFeature = nil }
-                )
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("取消") { deleteFeature = nil }
-                            .foregroundStyle(Theme.pink)
-                    }
-                }
+    }
+
+    @ViewBuilder
+    private func sheetContent(_ sheet: ActiveSheet) -> some View {
+        switch sheet {
+        case .newSharedPIN:
+            LockPINSetupView(
+                feature: pendingSharedSources.first ?? .diary,
+                store: store,
+                showsSameAsOtherChoice: false,
+                setsSharedPIN: true
+            ) {
+                activeSheet = nil
+                message = "已改成統一密碼，全部功能都用新密碼"
             }
-        }
-        .sheet(item: $disableFeature) { feature in
-            NavigationStack {
-                LockVerifyView(
-                    feature: feature,
-                    store: store,
-                    title: "關閉\(feature.displayName)上鎖前，先驗證密碼",
-                    onVerified: {
-                        store.setLockEnabled(false, for: feature)
-                        disableFeature = nil
-                    },
-                    onCancel: { disableFeature = nil }
-                )
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("取消") { disableFeature = nil }
-                            .foregroundStyle(Theme.pink)
-                    }
-                }
+        case .setup(let feature):
+            LockPINSetupView(feature: feature, store: store) {
+                activeSheet = nil
             }
+        case .change(let feature):
+            LockChangePINView(
+                feature: feature,
+                store: store,
+                onComplete: { activeSheet = nil },
+                onCancel: { activeSheet = nil }
+            )
+        case .modeVerify(let feature):
+            LockVerifyView(
+                feature: feature,
+                store: store,
+                title: "切換密碼方式前，先驗證密碼",
+                onVerified: {
+                    modeChangeVerified = true
+                    activeSheet = nil
+                },
+                onCancel: {
+                    pendingMode = nil
+                    activeSheet = nil
+                }
+            )
+        case .deletePIN(let feature):
+            LockVerifyView(
+                feature: feature,
+                store: store,
+                title: "刪除\(feature.displayName)密碼前，先驗證密碼",
+                onVerified: {
+                    store.removePerFeaturePIN(feature)
+                    store.setLockEnabled(false, for: feature)
+                    activeSheet = nil
+                    message = "已刪除\(feature.displayName)的密碼"
+                },
+                onCancel: { activeSheet = nil }
+            )
+        case .disable(let feature):
+            LockVerifyView(
+                feature: feature,
+                store: store,
+                title: "關閉\(feature.displayName)上鎖前，先驗證密碼",
+                onVerified: {
+                    store.setLockEnabled(false, for: feature)
+                    activeSheet = nil
+                },
+                onCancel: { activeSheet = nil }
+            )
         }
     }
 
@@ -1590,28 +1606,35 @@ struct LockSettingsView: View {
             Toggle(isOn: lockBinding(for: feature)) {
                 Label(feature.displayName, systemImage: feature.systemImage)
                     .foregroundStyle(Theme.pink)
+                    .lineLimit(2)
             }
+            .tint(Theme.pink)
 
             HStack {
                 Text(statusText(for: feature))
                     .font(.footnote)
                     .foregroundStyle(Theme.pink)
-                Spacer()
+                    .lineLimit(2)
+                Spacer(minLength: 8)
                 if !(store.pinMode == .shared && store.hasPIN(for: feature)) {
                 Button(store.hasPIN(for: feature) ? "換密碼" : "設定密碼") {
                     if store.hasPIN(for: feature) {
-                        changeFeature = feature
+                        activeSheet = .change(feature)
                     } else {
-                        setupFeature = feature
+                        activeSheet = .setup(feature)
                     }
                 }
                 .font(.footnote.bold())
                 .foregroundStyle(Theme.pink)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
 
                 if store.pinMode == .perFeature && store.hasPIN(for: feature) {
-                    Button("刪除密碼") { deleteFeature = feature }
+                    Button("刪除密碼") { activeSheet = .deletePIN(feature) }
                         .font(.footnote.bold())
                         .foregroundStyle(Theme.nosePink)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
                 }
                 }
             }
@@ -1641,7 +1664,7 @@ struct LockSettingsView: View {
                     // 也避免用切換模式繞過 PIN 嘗試限制的計數。
                     pendingMode = newMode
                     modeChangeVerified = false
-                    modeVerifyFeature = verifyFeature
+                    activeSheet = .modeVerify(verifyFeature)
                 } else {
                     applyModeChange(newMode)
                 }
@@ -1677,11 +1700,11 @@ struct LockSettingsView: View {
                         store.setLockEnabled(true, for: feature)
                     } else {
                         // 先設定密碼,設定完成會自動開啟上鎖。
-                        setupFeature = feature
+                        activeSheet = .setup(feature)
                     }
                 } else {
                     // 關閉上鎖前先驗證本人。
-                    disableFeature = feature
+                    activeSheet = .disable(feature)
                 }
             }
         )
@@ -1727,11 +1750,12 @@ private struct LockPrimaryButton: View {
     var body: some View {
         Button(action: action) {
             Label(title, systemImage: systemImage)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
+                .lineLimit(2)
+                .minimumScaleFactor(0.8)
+                .multilineTextAlignment(.center)
                 .font(.headline.bold())
                 .foregroundStyle(Theme.buttonText)
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, minHeight: 44)
                 .padding(.vertical, 16)
                 .background(Theme.buttonFill)
                 .clipShape(Capsule())
@@ -1743,16 +1767,29 @@ private struct LockSecondaryButton: View {
     let title: String
     let systemImage: String
     let action: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Button(action: action) {
+            // 次要按鈕:深色咖色 #7A563E 底白字 (Theme.buttonFill/buttonText),
+            // 淺色維持米白底咖字框線。
             Label(title, systemImage: systemImage)
                 .font(.subheadline.bold())
-                .foregroundStyle(Theme.pink)
-                .frame(maxWidth: .infinity)
+                .foregroundStyle(colorScheme == .dark ? Theme.buttonText : Theme.pink)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity, minHeight: 44)
                 .padding(.vertical, 14)
-                .lockPinkBorderBox()
+                .background(colorScheme == .dark ? Theme.buttonFill : Theme.cream)
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 16)
+                        .stroke(colorScheme == .dark ? Theme.buttonFill : Theme.pink,
+                                lineWidth: 1.5)
+                }
+                .contentShape(RoundedRectangle(cornerRadius: 16))
         }
+        .buttonStyle(.plain)
     }
 }
 

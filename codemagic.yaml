@@ -199,3 +199,46 @@ workflows:
         submit_to_testflight: false
         beta_groups:
           - 測試人
+  noahark-uitest:
+    name: Noah Ark UI test (simulator, no packaging)
+    max_build_duration: 30
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+    scripts:
+      - name: Generate assets
+        script: |
+          mkdir -p LockPhoto/Assets.xcassets/AppIcon.appiconset LockPhoto/Zodiac
+          base64 -D -i AppIcon-1024.png.b64 -o LockPhoto/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
+          base64 -D -i AppIcon-1024-dark.png.b64 -o LockPhoto/Assets.xcassets/AppIcon.appiconset/AppIcon-1024-dark.png
+          base64 -D -i AppIcon-1024-tinted.png.b64 -o LockPhoto/Assets.xcassets/AppIcon.appiconset/AppIcon-1024-tinted.png
+          for name in rat ox tiger rabbit dragon snake horse goat monkey rooster dog pig; do
+            base64 -D -i "zodiac-$name.jpg.b64" -o "LockPhoto/Zodiac/zodiac-$name.jpg"
+          done
+          base64 -D -i NoahHand-Regular.ttf.b64 -o LockPhoto/NoahHand-Regular.ttf
+          base64 -D -i NoahHand-Medium.ttf.b64 -o LockPhoto/NoahHand-Medium.ttf
+          for n in periodPhase1 periodPhase2 periodPhase3 periodPhase4 periodPhase5 periodPhase6 periodCard1 periodCard2 periodCard3 periodCard4 periodCard5 periodCard6; do
+            mkdir -p "LockPhoto/Assets.xcassets/$n.imageset"
+            base64 -D -i "$n.jpg.b64" -o "LockPhoto/Assets.xcassets/$n.imageset/$n.jpg"
+          done
+      - name: Generate project
+        script: |
+          brew install xcodegen
+          xcodegen generate
+      - name: Run UI tests on simulator with screenshots
+        script: |
+          xcrun simctl list devices available | grep -E "iPhone" | head -5
+          xcodebuild test \
+            -project NoahArk.xcodeproj \
+            -scheme NoahArk \
+            -destination 'platform=iOS Simulator,name=iPhone 16,OS=latest' \
+            -resultBundlePath build/NoahArkUITests.xcresult \
+            CODE_SIGNING_ALLOWED=NO || true
+          mkdir -p build/uitest-screenshots
+          xcrun xcresulttool export attachments \
+            --path build/NoahArkUITests.xcresult \
+            --output-path build/uitest-screenshots || true
+          ls -R build/uitest-screenshots | head -50
+    artifacts:
+      - build/NoahArkUITests.xcresult
+      - build/uitest-screenshots/**

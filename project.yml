@@ -103,3 +103,31 @@ targets:
         APPLICATION_EXTENSION_API_ONLY: "YES"
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: ""
+  NoahArkUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - NoahArkUITests
+    dependencies:
+      - target: NoahArk
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: tw.naicha.noahark.uitests
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        GENERATE_INFOPLIST_FILE: "YES"
+        TEST_TARGET_NAME: NoahArk
+schemes:
+  NoahArk:
+    build:
+      targets:
+        NoahArk: all
+        NoahArkUITests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - NoahArkUITests
+    archive:
+      config: Release

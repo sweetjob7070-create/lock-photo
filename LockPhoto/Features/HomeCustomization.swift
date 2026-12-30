@@ -199,6 +199,24 @@ struct HomeCardInstance: Codable, Equatable, Identifiable {
     }
 }
 
+/// 關掉某功能時暫存它的首頁卡(連同原本位置),
+/// 重新打開時原樣放回,多張卡/大小樣式/位置都不遺失。
+struct HiddenHomeCard: Codable, Equatable {
+    var card: HomeCardInstance
+    var index: Int
+
+    init(card: HomeCardInstance, index: Int) {
+        self.card = card
+        self.index = index
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        card = try container.decode(HomeCardInstance.self, forKey: .card)
+        index = try container.decodeIfPresent(Int.self, forKey: .index) ?? 0
+    }
+}
+
 // MARK: 設定 model
 
 struct HomeConfig: Codable, Equatable {
@@ -220,6 +238,8 @@ struct HomeConfig: Codable, Equatable {
     var homeShortcutCentered: Bool = false
     /// 首頁卡片實例:同功能可無限張。nil=舊版尚未遷移。
     var cards: [HomeCardInstance]? = nil
+    /// 關掉功能時暫存的卡片,重新打開原樣放回(見 HiddenHomeCard)。
+    var hiddenCards: [HiddenHomeCard] = []
 
     init() {}
 
@@ -250,12 +270,25 @@ struct HomeConfig: Codable, Equatable {
         } else {
             cards = nil
         }
+        if let rawHidden = try? container.decodeIfPresent(
+            [LossyHiddenCard].self, forKey: .hiddenCards) {
+            hiddenCards = rawHidden.compactMap(\.value)
+        } else {
+            hiddenCards = []
+        }
     }
 
     private struct LossyCard: Decodable {
         let value: HomeCardInstance?
         init(from decoder: Decoder) throws {
             value = try? HomeCardInstance(from: decoder)
+        }
+    }
+
+    private struct LossyHiddenCard: Decodable {
+        let value: HiddenHomeCard?
+        init(from decoder: Decoder) throws {
+            value = try? HiddenHomeCard(from: decoder)
         }
     }
 
@@ -308,6 +341,18 @@ struct HomeConfig: Codable, Equatable {
                 var card = card
                 if !seenCardIDs.insert(card.id).inserted { card.id = UUID() }
                 return card
+            }.prefix(300))
+        // 暫存的隱藏卡:只留非設定、非空位的,id 不與現有卡重複。
+        hiddenCards = Array(hiddenCards
+            .filter { $0.card.feature != .settings && !$0.card.isSpacer }
+            .map { entry -> HiddenHomeCard in
+                var entry = entry
+                if !seenCardIDs.insert(entry.card.id).inserted {
+                    entry.card.id = UUID()
+                    seenCardIDs.insert(entry.card.id)
+                }
+                entry.index = max(0, entry.index)
+                return entry
             }.prefix(300))
         hiddenFeatures = Set(HomeFeature.allCases.filter { f in
             f.canHide && !(cards ?? []).contains { $0.feature == f && !$0.isSpacer }
@@ -432,17 +477,44 @@ final class HomeConfigStore: ObservableObject {
     // MARK: 修改
 
     /// 顯示/隱藏某功能。隱藏只影響首頁顯示，不刪任何資料；設定不可隱藏。
+    /// 關掉時把該功能全部卡片(多張/大小樣式/位置)暫存起來,
+    /// 重新打開原樣放回,不會只剩一張預設卡。
     func setVisible(_ feature: HomeFeature, _ visible: Bool) {
         guard feature.canHide else { return }
         if visible {
             config.hiddenFeatures.remove(feature)
-            if !cards.contains(where: { $0.feature == feature }) {
+            let stashed = config.hiddenCards
+                .filter { $0.card.feature == feature }
+                .sorted { $0.index < $1.index }
+            if !stashed.isEmpty {
+                config.hiddenCards.removeAll { $0.card.feature == feature }
+                var restored = cards
+                for entry in stashed {
+                    restored.insert(entry.card,
+                                    at: min(entry.index, restored.count))
+                }
+                config.cards = restored
+            } else if !cards.contains(where: { $0.feature == feature && !$0.isSpacer }) {
                 config.cards = cards + [HomeCardInstance(
                     feature: feature, layout: config.cardLayout(for: feature))]
             }
         } else {
             config.hiddenFeatures.insert(feature)
-            config.cards?.removeAll { $0.feature == feature }
+            // 空位卡的 feature 只是佔位值,不屬於任何功能,絕不跟著被收走。
+            let removed = cards.enumerated()
+                .filter { $0.element.feature == feature && !$0.element.isSpacer }
+                .map { HiddenHomeCard(card: $0.element, index: $0.offset) }
+            if !removed.isEmpty {
+                // 與舊暫存合併(以 id 去重):隱藏期間又手動加了新卡再關掉,
+                // 舊暫存的多張卡也不能被新的一張洗掉。
+                let stashedIDs = Set(config.hiddenCards.map(\.card.id))
+                config.hiddenCards += removed.filter {
+                    !stashedIDs.contains($0.card.id)
+                }
+            }
+            config.cards = cards.filter {
+                $0.feature != feature || $0.isSpacer
+            }
         }
     }
 
@@ -451,14 +523,28 @@ final class HomeConfigStore: ObservableObject {
         config.orderedFeatures.move(fromOffsets: source, toOffset: destination)
     }
 
-    /// 編輯頁只列首頁功能 (不含設定),用可見清單的索引搬移
+    /// 編輯頁只列首頁功能 (不含設定),用可見清單的索引搬移。
+    /// 卡片跟著新功能順序重排,但自訂空位釘在原本位置不動,
+    /// 同功能多張卡保持彼此相對順序,不洗掉使用者排好的版面。
     func moveVisible(fromOffsets source: IndexSet, toOffset destination: Int) {
         var visible = config.orderedFeatures.filter { $0 != .settings }
         visible.move(fromOffsets: source, toOffset: destination)
         config.orderedFeatures = visible + [.settings]
         let order = Dictionary(uniqueKeysWithValues: visible.enumerated().map { ($1, $0) })
-        config.cards = cards.sorted {
-            (order[$0.feature] ?? 99) < (order[$1.feature] ?? 99)
+        // 只重排非空位卡(穩定排序:同功能多張卡相對順序不變),
+        // 再依序填回非空位的格子;空位留在原索引。
+        let sortedCards = cards.filter { !$0.isSpacer }.enumerated()
+            .sorted {
+                let left = order[$0.element.feature] ?? 99
+                let right = order[$1.element.feature] ?? 99
+                return left == right ? $0.offset < $1.offset : left < right
+            }
+            .map(\.element)
+        var next = 0
+        config.cards = cards.map { card in
+            guard !card.isSpacer, next < sortedCards.count else { return card }
+            defer { next += 1 }
+            return sortedCards[next]
         }
     }
 
@@ -474,12 +560,16 @@ final class HomeConfigStore: ObservableObject {
         config.cards = visible.filter { $0 != .settings }.map {
             HomeCardInstance(feature: $0, layout: config.cardLayout(for: $0))
         }
+        config.hiddenCards = []
     }
 
-    /// 回到預設順序與全部顯示 (敏感小卡開關和第一次啟動旗標不動)
+    /// 回到預設順序與全部顯示 (敏感小卡開關和第一次啟動旗標不動)。
+    /// 多張卡/空位/暫存的隱藏卡/卡片大小樣式一併重置,呼叫前必須先讓使用者確認。
     func resetOrderAndVisibility() {
         config.orderedFeatures = HomeFeature.defaultOrder
         config.hiddenFeatures = []
+        config.hiddenCards = []
+        config.cardLayouts = [:]
         config.cards = HomeFeature.defaultOrder.filter { $0 != .settings }.map {
             HomeCardInstance(feature: $0,
                              layout: HomeCardLayout(size: .tiny, style: .brownFrame))
@@ -514,11 +604,11 @@ struct HomeLockBadgeView: View {
     var body: some View {
         Text("可上鎖")
             .font(.system(size: 10, weight: .bold))
-            .foregroundStyle(Theme.cream)
+            .foregroundStyle(Theme.buttonText)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .fixedSize()
-            .background(Theme.pink)
+            .background(Theme.buttonFill)
             .clipShape(Capsule())
     }
 }
@@ -655,6 +745,7 @@ struct HomeEditView: View {
     @ObservedObject private var store: HomeConfigStore
     @AppStorage(HelpTextSettings.showAllKey) private var showAllHints = false
     @State private var hintDismissed = DimHelpHintSettings.hasSeenCurrentVersion("homeEdit")
+    @State private var showingResetConfirmation = false
 
     init(store: HomeConfigStore = .shared) {
         _store = ObservedObject(wrappedValue: store)
@@ -672,7 +763,7 @@ struct HomeEditView: View {
                         if feature.canHide {
                             Toggle("", isOn: visibilityBinding(for: feature))
                                 .labelsHidden()
-                                .tint(Theme.pink)
+                                .tint(Theme.buttonFill)
                         } else {
                             Text("固定顯示")
                                 .font(.caption)
@@ -688,7 +779,7 @@ struct HomeEditView: View {
                 Text("首頁顯示順序")
                     .foregroundStyle(Theme.pink)
             } footer: {
-                Text("按住一列拖曳可以調整順序。關掉開關只是把功能從首頁收起來，裡面的資料完全不會被刪掉，之後打開就回來了。")
+                Text("按住一列拖曳可以調整順序，自訂空位會留在原本位置。關掉開關只是把功能從首頁收起來，多張卡和大小樣式都會先收好，重新打開原樣放回，裡面的資料完全不會被刪掉。")
                     .foregroundStyle(Theme.pink.opacity(0.75))
             }
 
@@ -716,6 +807,7 @@ struct HomeEditView: View {
                     Text("中間").tag(true)
                 }
                 .pickerStyle(.segmented)
+                .tint(Theme.buttonFill)
                 .listRowBackground(Theme.cream)
                 ForEach(0..<3, id: \.self) { index in
                     Picker("快捷 \(index + 1)", selection: shortcutBinding(index)) {
@@ -745,7 +837,7 @@ struct HomeEditView: View {
                             .foregroundStyle(Theme.pink.opacity(0.75))
                     }
                 }
-                .tint(Theme.pink)
+                .tint(Theme.buttonFill)
                 .listRowBackground(Theme.cream)
 
                 Toggle(isOn: balanceCardBinding) {
@@ -757,7 +849,7 @@ struct HomeEditView: View {
                             .foregroundStyle(Theme.pink.opacity(0.75))
                     }
                 }
-                .tint(Theme.pink)
+                .tint(Theme.buttonFill)
                 .listRowBackground(Theme.cream)
             } header: {
                 Text("隱私遮蔽")
@@ -769,8 +861,7 @@ struct HomeEditView: View {
 
             Section {
                 Button {
-                    UINotificationFeedbackGenerator().notificationOccurred(.success)
-                    store.resetOrderAndVisibility()
+                    showingResetConfirmation = true
                 } label: {
                     Label("回到預設順序與顯示", systemImage: "arrow.counterclockwise")
                         .foregroundStyle(Theme.pink)
@@ -779,6 +870,19 @@ struct HomeEditView: View {
             }
         }
         .scrollContentBackground(.hidden)
+        .confirmationDialog(
+            "回到預設順序與顯示？",
+            isPresented: $showingResetConfirmation,
+            titleVisibility: .visible
+        ) {
+            Button("回到預設", role: .destructive) {
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                store.resetOrderAndVisibility()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("首頁順序、顯示/隱藏、卡片大小與樣式會回到預設，同功能多張卡和自訂空位也會被清掉。功能裡面的資料不會被刪掉。")
+        }
         .creamPage(title: "首頁客製化")
         .dimHelpHint(id: "homeEdit",
             text: "開關決定功能出不出現在首頁,按住一列拖曳調整順序。關掉只是收起來,資料不會被刪掉。卡片大小與樣式點小圖選。")

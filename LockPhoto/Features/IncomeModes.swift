@@ -397,35 +397,37 @@ enum IncomeIdentity: String, Codable, CaseIterable, Identifiable {
     /// 依專屬欄位試算「金額」欄位的值; 0 表示此模式金額直接輸入, 不試算。
     /// 加項/扣款欄位不含在試算內, 它們在淨收入計算時另外加減, 避免重複計算。
     func suggestedAmount(extra: [String: Double]) -> Double {
-        func v(_ key: String) -> Double { extra[key] ?? 0 }
+        func v(_ key: String) -> Double { IncomeMoney.clamped(extra[key] ?? 0) }
+        let raw: Double
         switch self {
         case .freelancer:
-            return v("quote") + v("revisionExtra")
+            raw = v("quote") + v("revisionExtra")
         case .hourly:
             let multiplier = v("overtimeMultiplier") > 0 ? v("overtimeMultiplier") : 1
             let regular = max(v("workHours") - v("breakHours"), 0)
-            return v("hourlyRate") * regular
+            raw = v("hourlyRate") * regular
                 + v("hourlyRate") * multiplier * v("overtimeHours")
                 + v("nightAllowance")
         case .dailyWage:
-            return v("dailyRate") * v("workDays")
+            raw = v("dailyRate") * v("workDays")
                 + v("dailyRate") * 0.5 * v("halfDays")
                 + v("overtimePay") + v("mealTransport") - v("advance")
         case .monthlySalary, .publicServant:
-            return v("baseSalary") + v("allowances")
+            raw = v("baseSalary") + v("allowances")
                 + v("overtimePay") + v("performanceBonus") + v("bonus")
                 - v("deductions")
         case .investment:
-            return v("dividend") + v("rentIncome") + v("interest")
+            raw = v("dividend") + v("rentIncome") + v("interest")
         case .retired:
-            return v("pension") + v("laborAnnuity") + v("interest") + v("otherSource")
+            raw = v("pension") + v("laborAnnuity") + v("interest") + v("otherSource")
         case .student:
-            return v("partTime") + v("allowance") + v("scholarship")
+            raw = v("partTime") + v("allowance") + v("scholarship")
         case .homemaker:
-            return v("livingAllowance") + v("otherBudget")
+            raw = v("livingAllowance") + v("otherBudget")
         case .sales, .owner, .delivery, .creator, .onePersonCompany, .publicRelations:
-            return 0
+            raw = 0
         }
+        return IncomeMoney.clamped(raw)
     }
 }
 
@@ -690,6 +692,23 @@ struct IncomeEntry: Identifiable, Codable, Equatable {
         reimbursementStatus == .pending ? costReimbursable : 0
     }
 
+    /// 儲存前把所有數值夾到安全範圍 (見 IncomeMoney.maxAmount),
+    /// 避免貼上超大數字或舊資料讓格式化/加總溢位閃退。
+    func sanitized() -> IncomeEntry {
+        var copy = self
+        copy.quantity = IncomeMoney.clamped(quantity)
+        copy.amount = IncomeMoney.clamped(amount)
+        copy.commissionRate = IncomeMoney.clamped(commissionRate)
+        copy.commissionFixed = IncomeMoney.clamped(commissionFixed)
+        copy.commissionAmountOverride = commissionAmountOverride.map(IncomeMoney.clamped)
+        copy.costReimbursable = IncomeMoney.clamped(costReimbursable)
+        copy.costNonReimbursable = IncomeMoney.clamped(costNonReimbursable)
+        copy.breachPenalty = IncomeMoney.clamped(breachPenalty)
+        copy.receivedAmount = IncomeMoney.clamped(receivedAmount)
+        copy.extraNumbers = extraNumbers.mapValues(IncomeMoney.clamped)
+        return copy
+    }
+
     func extraNumber(_ key: String) -> Double { extraNumbers[key] ?? 0 }
     func extraText(_ key: String) -> String { extraTexts[key] ?? "" }
 }
@@ -830,11 +849,11 @@ final class IncomeStore: ObservableObject {
     // MARK: 紀錄操作
 
     func add(_ entry: IncomeEntry) {
-        entries.append(entry)
+        entries.append(entry.sanitized())
     }
 
     func update(_ entry: IncomeEntry) {
-        var updated = entry
+        var updated = entry.sanitized()
         updated.updatedAt = Date()
         if let index = entries.firstIndex(where: { $0.id == entry.id }) {
             entries[index] = updated
@@ -930,21 +949,35 @@ final class IncomeStore: ObservableObject {
 // MARK: - 金額格式化
 
 enum IncomeMoney {
+    /// 單筆金額上限: NT$ 9,999 億。超過視為誤輸入夾住,
+    /// 避免超大數字讓 Int 轉換/加總溢位閃退;正常收入遠低於此。
+    static let maxAmount: Double = 999_999_999_999
+
+    /// 非有限值 (inf/nan) 回 0,其餘夾在 -maxAmount...maxAmount。
+    static func clamped(_ value: Double) -> Double {
+        guard value.isFinite else { return 0 }
+        return min(max(value, -maxAmount), maxAmount)
+    }
+
     /// NT$ 千分位, 整數不顯示小數, 負數顯示 -NT$。
     static func text(_ value: Double) -> String {
+        let safe = clamped(value)
         let formatter = NumberFormatter()
         formatter.numberStyle = .decimal
         formatter.groupingSeparator = ","
-        formatter.maximumFractionDigits = value == value.rounded() ? 0 : 2
+        formatter.maximumFractionDigits = safe == safe.rounded() ? 0 : 2
         formatter.minimumFractionDigits = 0
-        let number = formatter.string(from: NSNumber(value: abs(value))) ?? "\(abs(value))"
-        return value < 0 ? "-NT$\(number)" : "NT$\(number)"
+        let number = formatter.string(from: NSNumber(value: abs(safe))) ?? "0"
+        return safe < 0 ? "-NT$\(number)" : "NT$\(number)"
     }
 
-    /// 數量顯示: 3 -> "3", 2.5 -> "2.5"。
+    /// 數量顯示: 3 -> "3", 2.5 -> "2.5"。不用 Int() 轉換,大數字不閃退。
     static func quantityText(_ value: Double) -> String {
-        if value == value.rounded() { return String(Int(value)) }
-        var text = String(format: "%.2f", value)
+        let safe = clamped(value)
+        if safe == safe.rounded() {
+            return String(format: "%.0f", safe)
+        }
+        var text = String(format: "%.2f", safe)
         while text.hasSuffix("0") { text.removeLast() }
         if text.hasSuffix(".") { text.removeLast() }
         return text
