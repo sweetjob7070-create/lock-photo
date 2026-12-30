@@ -1,0 +1,144 @@
+name: NoahArk UI test and signed IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/noahark.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  uitest:
+    name: UI test (simulator)
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate assets
+        run: |
+          mkdir -p LockPhoto/Assets.xcassets/AppIcon.appiconset LockPhoto/Zodiac
+          base64 -D -i AppIcon-1024.png.b64 -o LockPhoto/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
+          base64 -D -i AppIcon-1024-dark.png.b64 -o LockPhoto/Assets.xcassets/AppIcon.appiconset/AppIcon-1024-dark.png
+          base64 -D -i AppIcon-1024-tinted.png.b64 -o LockPhoto/Assets.xcassets/AppIcon.appiconset/AppIcon-1024-tinted.png
+          for name in rat ox tiger rabbit dragon snake horse goat monkey rooster dog pig; do
+            base64 -D -i "zodiac-$name.jpg.b64" -o "LockPhoto/Zodiac/zodiac-$name.jpg"
+          done
+          base64 -D -i NoahHand-Regular.ttf.b64 -o LockPhoto/NoahHand-Regular.ttf
+          base64 -D -i NoahHand-Medium.ttf.b64 -o LockPhoto/NoahHand-Medium.ttf
+          for n in periodPhase1 periodPhase2 periodPhase3 periodPhase4 periodPhase5 periodPhase6 periodCard1 periodCard2 periodCard3 periodCard4 periodCard5 periodCard6; do
+            mkdir -p "LockPhoto/Assets.xcassets/$n.imageset"
+            base64 -D -i "$n.jpg.b64" -o "LockPhoto/Assets.xcassets/$n.imageset/$n.jpg"
+          done
+      - name: Generate project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      - name: Run UI tests with screenshots
+        run: |
+          xcrun simctl list devices available | grep -E "iPhone" | head -5
+          DEST=$(xcrun simctl list devices available | grep -oE "iPhone [0-9]+( Pro( Max)?)?" | head -1)
+          echo "Simulator: $DEST"
+          xcodebuild test \
+            -project NoahArk.xcodeproj \
+            -scheme NoahArk \
+            -destination "platform=iOS Simulator,name=$DEST,OS=latest" \
+            -resultBundlePath build/NoahArkUITests.xcresult \
+            CODE_SIGNING_ALLOWED=NO
+      - name: Export screenshots
+        if: always()
+        run: |
+          mkdir -p build/uitest-screenshots
+          xcrun xcresulttool export attachments \
+            --path build/NoahArkUITests.xcresult \
+            --output-path build/uitest-screenshots || true
+          ls -R build/uitest-screenshots | head -50
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: uitest-screenshots
+          path: build/uitest-screenshots
+          if-no-files-found: ignore
+
+  signed:
+    name: Signed IPA (ad hoc)
+    needs: uitest
+    runs-on: macos-26
+    timeout-minutes: 40
+    env:
+      APP_STORE_CONNECT_KEY_IDENTIFIER: ${{ secrets.ASC_KEY_ID }}
+      APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+      APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.ASC_KEY_P8 }}
+      CERTIFICATE_PRIVATE_KEY: ${{ secrets.CERTIFICATE_PRIVATE_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check signing secrets
+        run: |
+          if [ -z "$APP_STORE_CONNECT_KEY_IDENTIFIER" ] || [ -z "$APP_STORE_CONNECT_ISSUER_ID" ] || [ -z "$APP_STORE_CONNECT_PRIVATE_KEY" ]; then
+            echo "::error::Missing GitHub secrets ASC_KEY_ID / ASC_ISSUER_ID / ASC_KEY_P8. Add them in repo Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+      - name: Generate assets
+        run: |
+          mkdir -p LockPhoto/Assets.xcassets/AppIcon.appiconset LockPhoto/Zodiac
+          base64 -D -i AppIcon-1024.png.b64 -o LockPhoto/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
+          base64 -D -i AppIcon-1024-dark.png.b64 -o LockPhoto/Assets.xcassets/AppIcon.appiconset/AppIcon-1024-dark.png
+          base64 -D -i AppIcon-1024-tinted.png.b64 -o LockPhoto/Assets.xcassets/AppIcon.appiconset/AppIcon-1024-tinted.png
+          for name in rat ox tiger rabbit dragon snake horse goat monkey rooster dog pig; do
+            base64 -D -i "zodiac-$name.jpg.b64" -o "LockPhoto/Zodiac/zodiac-$name.jpg"
+          done
+          base64 -D -i NoahHand-Regular.ttf.b64 -o LockPhoto/NoahHand-Regular.ttf
+          base64 -D -i NoahHand-Medium.ttf.b64 -o LockPhoto/NoahHand-Medium.ttf
+          for n in periodPhase1 periodPhase2 periodPhase3 periodPhase4 periodPhase5 periodPhase6 periodCard1 periodCard2 periodCard3 periodCard4 periodCard5 periodCard6; do
+            mkdir -p "LockPhoto/Assets.xcassets/$n.imageset"
+            base64 -D -i "$n.jpg.b64" -o "LockPhoto/Assets.xcassets/$n.imageset/$n.jpg"
+          done
+      - name: Generate project and install signing tools
+        run: |
+          brew install xcodegen
+          xcodegen generate
+          pip3 install --break-system-packages codemagic-cli-tools || pip3 install codemagic-cli-tools
+      - name: Ensure bundle IDs and capabilities
+        run: |
+          set -e
+          ensure_id() {
+            BID="$1"; shift
+            app-store-connect bundle-ids create "$BID" --platform IOS || true
+            RID=$(app-store-connect bundle-ids list --json --bundle-id-identifier "$BID" --strict-match-identifier | python3 -c 'import json,sys; d=json.load(sys.stdin); items=d if isinstance(d,list) else d.get("data",d.get("items",[])); print(items[0]["id"])')
+            echo "$BID resource $RID"
+            app-store-connect bundle-ids enable-capabilities "$RID" --capability "$@" || true
+          }
+          ensure_id tw.naicha.noahark HealthKit "App Groups" "Sign In with Apple"
+          ensure_id tw.naicha.noahark "Push Notifications"
+          ensure_id tw.naicha.noahark.widget "App Groups"
+      - name: Set up signing (new distribution cert if needed)
+        run: |
+          if [ -z "$CERTIFICATE_PRIVATE_KEY" ]; then
+            echo "No CERTIFICATE_PRIVATE_KEY secret; generating ephemeral key (new cert each run, mind Apple cert limit)"
+            openssl genrsa 2048 > /tmp/cert_key.pem
+            echo "CERTIFICATE_PRIVATE_KEY<<EOF" >> "$GITHUB_ENV"
+            cat /tmp/cert_key.pem >> "$GITHUB_ENV"
+            echo "EOF" >> "$GITHUB_ENV"
+          fi
+          keychain initialize
+          app-store-connect fetch-signing-files tw.naicha.noahark --type IOS_APP_ADHOC --create --delete-stale-profiles
+          app-store-connect fetch-signing-files tw.naicha.noahark.widget --type IOS_APP_ADHOC --create --delete-stale-profiles
+          keychain add-certificates
+          xcode-project use-profiles --project NoahArk.xcodeproj
+      - name: Build signed IPA
+        run: |
+          xcode-project use-profiles --project NoahArk.xcodeproj
+          xcode-project build-ipa \
+            --project NoahArk.xcodeproj \
+            --scheme NoahArk \
+            --export-options-plist "$HOME/export_options.plist" --disable-xcpretty
+          ls -lh build/ios/ipa/
+          cp build/ios/ipa/*.ipa NoahArk-signed.ipa
+          shasum -a 256 NoahArk-signed.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NoahArk-signed-ipa
+          path: NoahArk-signed.ipa
+          if-no-files-found: error
