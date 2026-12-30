@@ -13,8 +13,8 @@ permissions:
 jobs:
   uitest:
     name: UI test (simulator)
-    runs-on: macos-26-intel
-    timeout-minutes: 40
+    runs-on: macos-15-intel
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Generate assets
@@ -64,7 +64,7 @@ jobs:
 
   signed:
     name: Signed IPA (ad hoc)
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
     timeout-minutes: 40
     env:
       APP_STORE_CONNECT_KEY_IDENTIFIER: ${{ secrets.ASC_KEY_ID }}
