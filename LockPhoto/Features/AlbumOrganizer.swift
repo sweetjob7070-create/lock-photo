@@ -1235,7 +1235,7 @@ struct AlbumFilterView: View {
             LongPressGesture(minimumDuration: 0.5)
                 .exclusively(before: TapGesture())
                 .onEnded { value in
-                    if value.first != nil {
+                    if case .first = value {
                         if !isSelecting {
                             isSelecting = true
                             selectedIDs.insert(asset.localIdentifier)

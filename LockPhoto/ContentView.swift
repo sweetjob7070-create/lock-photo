@@ -822,7 +822,7 @@ struct PageSwipeInstaller: UIViewRepresentable {
             }
         }
         @objc private func handle(_ pan: UIPanGestureRecognizer) {
-            guard let window = pan.view else { return }
+            guard let window = pan.view as? UIWindow else { return }
             let location = pan.location(in: window)
             let t = pan.translation(in: window)
             switch pan.state {
@@ -1198,7 +1198,7 @@ struct ContentView: View {
                                         .contentShape(Rectangle())
                                         .lineLimit(1).minimumScaleFactor(0.7)
                                         .font(.subheadline.bold()).foregroundStyle(Theme.pink)
-                                        .frame(width: unit, minHeight: 44)
+                                        .frame(width: unit, height: 44)
                                         .background(Capsule().fill(Theme.soft.opacity(0.6)))
                                 }.buttonStyle(.plain)
                                 Spacer(minLength: 0)
