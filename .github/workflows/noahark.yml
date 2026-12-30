@@ -13,7 +13,7 @@ permissions:
 jobs:
   uitest:
     name: UI test (simulator)
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -64,7 +64,6 @@ jobs:
 
   signed:
     name: Signed IPA (ad hoc)
-    needs: uitest
     runs-on: macos-15-intel
     timeout-minutes: 40
     env:
