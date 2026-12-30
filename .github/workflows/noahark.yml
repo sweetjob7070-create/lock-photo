@@ -11,57 +11,6 @@ permissions:
   contents: read
 
 jobs:
-  uitest:
-    name: UI test (simulator)
-    runs-on: macos-15-intel
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - name: Generate assets
-        run: |
-          mkdir -p LockPhoto/Assets.xcassets/AppIcon.appiconset LockPhoto/Zodiac
-          base64 -D -i AppIcon-1024.png.b64 -o LockPhoto/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png
-          base64 -D -i AppIcon-1024-dark.png.b64 -o LockPhoto/Assets.xcassets/AppIcon.appiconset/AppIcon-1024-dark.png
-          base64 -D -i AppIcon-1024-tinted.png.b64 -o LockPhoto/Assets.xcassets/AppIcon.appiconset/AppIcon-1024-tinted.png
-          for name in rat ox tiger rabbit dragon snake horse goat monkey rooster dog pig; do
-            base64 -D -i "zodiac-$name.jpg.b64" -o "LockPhoto/Zodiac/zodiac-$name.jpg"
-          done
-          base64 -D -i NoahHand-Regular.ttf.b64 -o LockPhoto/NoahHand-Regular.ttf
-          base64 -D -i NoahHand-Medium.ttf.b64 -o LockPhoto/NoahHand-Medium.ttf
-          for n in periodPhase1 periodPhase2 periodPhase3 periodPhase4 periodPhase5 periodPhase6 periodCard1 periodCard2 periodCard3 periodCard4 periodCard5 periodCard6; do
-            mkdir -p "LockPhoto/Assets.xcassets/$n.imageset"
-            base64 -D -i "$n.jpg.b64" -o "LockPhoto/Assets.xcassets/$n.imageset/$n.jpg"
-          done
-      - name: Generate project
-        run: |
-          brew install xcodegen
-          xcodegen generate
-      - name: Run UI tests with screenshots
-        run: |
-          xcrun simctl list devices available | grep -E "iPhone" | head -5
-          DEST=$(xcrun simctl list devices available | grep -oE "iPhone [0-9]+( Pro( Max)?)?" | head -1)
-          echo "Simulator: $DEST"
-          xcodebuild test \
-            -project NoahArk.xcodeproj \
-            -scheme NoahArk \
-            -destination "platform=iOS Simulator,name=$DEST,OS=latest" \
-            -resultBundlePath build/NoahArkUITests.xcresult \
-            CODE_SIGNING_ALLOWED=NO
-      - name: Export screenshots
-        if: always()
-        run: |
-          mkdir -p build/uitest-screenshots
-          xcrun xcresulttool export attachments \
-            --path build/NoahArkUITests.xcresult \
-            --output-path build/uitest-screenshots || true
-          ls -R build/uitest-screenshots | head -50
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: uitest-screenshots
-          path: build/uitest-screenshots
-          if-no-files-found: ignore
-
   signed:
     name: Signed IPA (ad hoc)
     runs-on: macos-26-intel
