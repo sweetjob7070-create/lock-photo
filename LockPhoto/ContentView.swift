@@ -119,23 +119,15 @@ struct PageTitle: View {
     }
 }
 
-/// 頂部玻璃條背景:iOS 26 用系統 glassEffect clear(透亮折射,跟下方快捷列一樣透),
-/// 較舊版本用 ultraThinMaterial 毛玻璃。
+/// 頂部玻璃條背景:很透很透的霧面(使用者定案)。
+/// ultraThinMaterial 本身是霧面,再降到 0.3 不透明度,
+/// 下面的標題列按鈕和內容都看得清楚,不會被蓋住消失。
+/// 不加底線,上方一整段不分段。
 struct GlassBarBackground: View {
     var body: some View {
-        if #available(iOS 26.0, *) {
-            Rectangle()
-                .fill(Color.clear)
-                .glassEffect(.clear, in: Rectangle())
-        } else {
-            Rectangle()
-                .fill(.ultraThinMaterial)
-                .overlay(alignment: .bottom) {
-                    Rectangle()
-                        .fill(Theme.pink.opacity(0.15))
-                        .frame(height: 0.5)
-                }
-        }
+        Rectangle()
+            .fill(.ultraThinMaterial)
+            .opacity(0.3)
     }
 }
 
