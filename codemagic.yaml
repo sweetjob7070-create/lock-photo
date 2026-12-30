@@ -233,7 +233,7 @@ workflows:
             -scheme NoahArk \
             -destination 'platform=iOS Simulator,name=iPhone 16,OS=latest' \
             -resultBundlePath build/NoahArkUITests.xcresult \
-            CODE_SIGNING_ALLOWED=NO || true
+            CODE_SIGNING_ALLOWED=NO
           mkdir -p build/uitest-screenshots
           xcrun xcresulttool export attachments \
             --path build/NoahArkUITests.xcresult \
