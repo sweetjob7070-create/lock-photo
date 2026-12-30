@@ -359,14 +359,9 @@ struct MonthYearPickerSheet: View {
 extension View {
     /// 往上捲時上方玻璃透透效果:iOS 26 用系統 scroll edge,
     /// 較舊版本靠 creamPage 的 navigationBar 毛玻璃材質。
-    @ViewBuilder
-    func glassScrollEdge() -> some View {
-        if #available(iOS 26.0, *) {
-            self.scrollEdgeEffectStyle(.soft, for: .top)
-        } else {
-            self
-        }
-    }
+    // 不用系統 scroll edge:它會在上方玻璃下再疊一層,
+    // 造成整片分兩層(使用者 2026-12-30 回報)。只留一層霧面。
+    func glassScrollEdge() -> some View { self }
 
     /// 上方透明玻璃(跟下方快捷列一樣透):系統 navigationBar 背景
     /// 隱藏,改疊一條固定在頂部的玻璃 overlay。之前只靠
@@ -383,7 +378,7 @@ extension View {
             .compactMap { ($0 as? UIWindowScene)?.keyWindow }
             .first?.safeAreaInsets.top ?? 59
         let reserved = safeTop + (hasNavBar ? 54 : 0)
-        let extra = max(0, GlassTopBarOverlay.heightPoints - reserved)
+        let extra = max(0, GlassTopBarOverlay.heightPoints - reserved) + 28
         return self
             .glassScrollEdge()
             .toolbarBackground(.hidden, for: .navigationBar)
@@ -634,6 +629,74 @@ struct TabBarLongPressInstaller: UIViewRepresentable {
     }
 }
 
+
+/// 頁面左右滑切頁:UIKit 平移辨識器掛在 window,
+/// cancelsTouchesInView=false 且同時辨識,不攔截按鈕/捲動
+/// (之前 SwiftUI DragGesture 掛 TabView 會吃掉編輯首頁等按鈕,
+/// 左右滑也沒反應,使用者 2026-12-30 回報)。
+struct PageSwipeInstaller: UIViewRepresentable {
+    var onChanged: (CGFloat, CGFloat, CGFloat) -> Void
+    var onEnded: (CGFloat, CGFloat, CGFloat) -> Void
+    func makeCoordinator() -> Coordinator { Coordinator(onChanged: onChanged, onEnded: onEnded) }
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView(frame: .zero)
+        view.isUserInteractionEnabled = false
+        context.coordinator.attach(from: view)
+        return view
+    }
+    func updateUIView(_ view: UIView, context: Context) {
+        context.coordinator.onChanged = onChanged
+        context.coordinator.onEnded = onEnded
+        context.coordinator.attach(from: view)
+    }
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var onChanged: (CGFloat, CGFloat, CGFloat) -> Void
+        var onEnded: (CGFloat, CGFloat, CGFloat) -> Void
+        private weak var installedWindow: UIWindow?
+        private var startX: CGFloat = 0
+        init(onChanged: @escaping (CGFloat, CGFloat, CGFloat) -> Void,
+             onEnded: @escaping (CGFloat, CGFloat, CGFloat) -> Void) {
+            self.onChanged = onChanged
+            self.onEnded = onEnded
+        }
+        func attach(from view: UIView) {
+            DispatchQueue.main.async { [weak self, weak view] in
+                guard let self, let view, let window = view.window,
+                      self.installedWindow !== window else { return }
+                self.installedWindow = window
+                let pan = UIPanGestureRecognizer(
+                    target: self, action: #selector(self.handle(_:)))
+                pan.cancelsTouchesInView = false
+                pan.delegate = self
+                window.addGestureRecognizer(pan)
+            }
+        }
+        @objc private func handle(_ pan: UIPanGestureRecognizer) {
+            guard let window = pan.view else { return }
+            let location = pan.location(in: window)
+            // 底下快捷列區交給原生放大鏡,不切頁
+            if location.y > window.bounds.height - 110 { return }
+            let t = pan.translation(in: window)
+            switch pan.state {
+            case .began:
+                startX = location.x - t.x
+            case .changed:
+                onChanged(t.x, t.y, startX)
+            case .ended:
+                onEnded(t.x, t.y, startX)
+            case .cancelled, .failed:
+                onEnded(0, 0, startX)
+            default:
+                break
+            }
+        }
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+        ) -> Bool { true }
+    }
+}
+
 // MARK: - 目錄首頁
 
 struct ContentView: View {
@@ -704,27 +767,22 @@ struct ContentView: View {
         // 頁面左右滑切換快捷列頁面:水平位移夠大且明顯大於垂直
         // 才切,不擋上下滑與按鈕;從螢幕邊緣起滑不切 (保留返回手勢);
         // 推入子頁(薪水/預算)時不切,滑回上一頁回天天記帳。
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 24)
-                .onChanged { value in
-                    let dx = value.translation.width
-                    let dy = value.translation.height
+        .background(
+            PageSwipeInstaller(
+                onChanged: { dx, dy, startX in
                     guard !tabSwipeGate.blocked,
-                          abs(dx) > abs(dy) * 1.5,
-                          value.startLocation.x > 40 else {
+                          abs(dx) > 24, abs(dx) > abs(dy) * 1.5,
+                          startX > 40 else {
                         swipeBubblePosition = nil
                         return
                     }
                     let tags = shortcutItems.map(\.tag)
                     guard let index = tags.firstIndex(of: selectedTab)
                     else { return }
-                    // 手指滑 160pt 約移動一格,泡泡跟著手指比例走
                     let moved = CGFloat(index) - dx / 160
                     swipeBubblePosition = min(max(moved, 0), 4)
-                }
-                .onEnded { value in
-                    let dx = value.translation.width
-                    let dy = value.translation.height
+                },
+                onEnded: { dx, dy, startX in
                     defer {
                         withAnimation(.easeOut(duration: 0.2)) {
                             swipeBubblePosition = nil
@@ -732,14 +790,15 @@ struct ContentView: View {
                     }
                     guard !tabSwipeGate.blocked,
                           abs(dx) > 90, abs(dx) > abs(dy) * 2,
-                          value.startLocation.x > 40 else { return }
+                          startX > 40 else { return }
                     let tags = shortcutItems.map(\.tag)
                     guard let index = tags.firstIndex(of: selectedTab)
                     else { return }
                     let next = dx < 0 ? index + 1 : index - 1
                     guard tags.indices.contains(next) else { return }
                     goToTab(tags[next])
-                }
+                })
+            .frame(width: 0, height: 0)
         )
         .background(
             TabBarLongPressInstaller { index in
@@ -872,6 +931,7 @@ struct ContentView: View {
                             } else {
                                 Button { withAnimation { editingHome = true } } label: {
                                     Label("編輯首頁", systemImage: "slider.horizontal.3")
+                                        .contentShape(Rectangle())
                                         .lineLimit(1).fixedSize(horizontal: true, vertical: false)
                                         .font(.subheadline.bold()).foregroundStyle(Theme.pink)
                                         .frame(width: unit)
@@ -6223,8 +6283,11 @@ struct ExpenseView: View {
     @State private var calendarResetToken = 0
     // 薪水計算/預算管理用明確狀態導航:之前兩個 NavigationLink
     // 放在 List 同一列,整列點擊被後一個連結吃掉,點薪水跳預算。
-    @State private var showingSalary = false
-    @State private var showingBudget = false
+    private enum ExpenseDestination: String, Identifiable {
+        case salary, budget
+        var id: String { rawValue }
+    }
+    @State private var destination: ExpenseDestination?
 
     private var sorted: [ExpenseItem] { store.items.sorted { $0.date > $1.date } }
 
@@ -6349,13 +6412,13 @@ struct ExpenseView: View {
     private var expenseHeader: some View {
         VStack(spacing: 12) {
             HStack(spacing: 12) {
-                Button { showingSalary = true } label: {
+                Button { destination = .salary } label: {
                     expenseActionLabel(title: "薪水計算",
                                        systemImage: "banknote")
                 }
                 .buttonStyle(.plain)
 
-                Button { showingBudget = true } label: {
+                Button { destination = .budget } label: {
                     expenseActionLabel(title: "預算管理",
                                        systemImage: "chart.pie.fill")
                 }
@@ -6427,19 +6490,22 @@ struct ExpenseView: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .creamPage(title: "天天記帳")
-        .navigationDestination(isPresented: $showingSalary) {
-            LockGateView(feature: .income) { IncomeHomeView() }
-                .lockPrompt(for: .income)
+        .navigationDestination(item: $destination) { dest in
+            switch dest {
+            case .salary:
+                LockGateView(feature: .income) { IncomeHomeView() }
+                    .lockPrompt(for: .income)
+            case .budget:
+                BudgetView()
+            }
         }
-        .navigationDestination(isPresented: $showingBudget) {
-            BudgetView()
+        .onChange(of: destination) { _, dest in
+            TabSwipeGate.shared.blocked = dest != nil
         }
-        .onChange(of: showingSalary) { _, shown in
-            TabSwipeGate.shared.blocked = shown || showingBudget
+        .onAppear {
+            if destination == nil { TabSwipeGate.shared.blocked = false }
         }
-        .onChange(of: showingBudget) { _, shown in
-            TabSwipeGate.shared.blocked = shown || showingSalary
-        }
+        .onDisappear { TabSwipeGate.shared.blocked = false }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
