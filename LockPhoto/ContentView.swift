@@ -55,7 +55,7 @@ enum Theme {
     static let secondaryText = dynamic(light: 0x7A563E, dark: 0xFFFFFF)
     // 切換鈕未選中:深色用較深咖 #453325,跟選中 #7A563E 分得出來,
     // 一樣不是黑底白框。
-    static let unselectedFill = dynamic(light: 0xFBF6EE, dark: 0x453325)
+    static let unselectedFill = dynamic(light: 0xFBF6EE, dark: 0x6B4A34)
     // 載具卡圖片去背底:不動,維持原值 (淺色 cream / 深色原填色)
     static let homeCardWhiteImageBackdrop = dynamic(light: 0xFBF6EE, dark: 0x453325)
 
@@ -164,9 +164,12 @@ struct PageTitle: View {
 struct GlassBarBackground: View {
     var body: some View {
         // 單層很透霧面;下緣用漸層遮罩淡出,不留硬邊線。
-        Rectangle()
-            .fill(.ultraThinMaterial)
-            .opacity(0.3)
+        ZStack {
+            Theme.cream.opacity(0.35)
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .opacity(0.55)
+        }
             .mask {
                 LinearGradient(
                     stops: [
@@ -483,7 +486,7 @@ extension View {
             .compactMap { ($0 as? UIWindowScene)?.keyWindow }
             .first?.safeAreaInsets.top ?? 59
         let reserved = safeTop + (hasNavBar ? 54 : 0)
-        let extra = max(0, GlassTopBarOverlay.heightPoints - reserved) + 28
+        let extra = max(0, GlassTopBarOverlay.heightPoints - reserved) + 29
         return self
             .glassScrollEdge()
             .toolbarBackground(.hidden, for: .navigationBar)
@@ -561,7 +564,7 @@ extension View {
     func shortcutBarClearance() -> some View {
         self.safeAreaInset(edge: .bottom, spacing: 0) {
             Color.clear
-                .frame(height: 16)
+                .frame(height: 84)
                 .allowsHitTesting(false)
         }
     }
@@ -645,7 +648,9 @@ struct DimHelpHintModifier: ViewModifier {
             .animation(.easeInOut(duration: 0.2), value: showing)
             .onAppear {
                 if showAll || !DimHelpHintSettings.hasSeenCurrentVersion(id) {
-                    showing = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                        showing = true
+                    }
                 }
             }
     }
@@ -698,6 +703,15 @@ struct TabBarLongPressInstaller: UIViewRepresentable {
                         : UIColor(red: 0x7A / 255, green: 0x56 / 255,
                                   blue: 0x3E / 255, alpha: 1)
                 }
+                let appearance = UITabBarAppearance()
+                appearance.configureWithDefaultBackground()
+                let titleAttrs: [NSAttributedString.Key: Any] = [
+                    .font: UIFont.systemFont(ofSize: 12, weight: .semibold)
+                ]
+                appearance.stackedLayoutAppearance.normal.titleTextAttributes = titleAttrs
+                appearance.stackedLayoutAppearance.selected.titleTextAttributes = titleAttrs
+                bar.standardAppearance = appearance
+                bar.scrollEdgeAppearance = appearance
                 bar.unselectedItemTintColor = UIColor { trait in
                     trait.userInterfaceStyle == .dark
                         ? UIColor(red: 0xB7 / 255, green: 0xA4 / 255,
@@ -940,6 +954,7 @@ struct ContentView: View {
     @State private var showingAddCard = false
     @State private var stylingCard: HomeCardInstance?
     @State private var draggingCardID: UUID?
+    @State private var pushedFeature: HomeFeature?
     @ObservedObject private var tabSwipeGate = TabSwipeGate.shared
     // 頁面左右滑時,底下快捷區玻璃泡泡跟著滑的位置(0...4 格)
     @State private var swipeBubblePosition: CGFloat? = nil
@@ -1206,14 +1221,17 @@ struct ContentView: View {
                         }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.top, 10)
-                    .padding(.bottom, 24)
+                    .padding(.top, 0)
+                    .padding(.bottom, 110)
                 }
                 .glassScrollEdge()
             }
             .background(Theme.cream.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
             .topGlassBar(hasNavBar: false)
+            .navigationDestination(item: $pushedFeature) { feature in
+                destination(for: feature)
+            }
             .sheet(isPresented: $showingAddCard) {
                 AddHomeCardView { showingAddCard = false }
             }
@@ -1317,7 +1335,7 @@ struct ContentView: View {
             return AnyView(
                 ZStack(alignment: .top) {
                     base
-                    NavigationLink { destination(for: card.feature) } label: {
+                    Button { openFeature(card.feature) } label: {
                         Color.clear
                             .frame(width: width, height: 148)
                             .contentShape(Rectangle())
@@ -1326,8 +1344,18 @@ struct ContentView: View {
                     .accessibilityLabel("進載具條碼")
                 })
         } else {
-            return AnyView(NavigationLink { destination(for: card.feature) } label: { base }
+            return AnyView(Button { openFeature(card.feature) } label: { base }
                 .buttonStyle(.plain))
+        }
+    }
+
+    private func openFeature(_ feature: HomeFeature) {
+        if feature == .settings {
+            goToTab(4)
+        } else if let index = homeConfig.shortcutFeatures.firstIndex(of: feature) {
+            goToTab(index + 1)
+        } else {
+            pushedFeature = feature
         }
     }
 
@@ -1503,8 +1531,7 @@ struct HomeFeatureCardView: View {
         let shown = LockCardService.hasVisibleCard
         let remaining = CarrierNotificationScheduler.remainingSeconds()
         if size == .small {
-            // 小卡文字全部置中
-            VStack(spacing: 4) {
+            VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Image(systemName: feature.systemImage)
                         .foregroundStyle(accentColor)
@@ -1520,8 +1547,8 @@ struct HomeFeatureCardView: View {
                     .font(.footnote.monospacedDigit())
                     .foregroundStyle(Theme.muted)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity, maxHeight: .infinity,
+                   alignment: .topLeading)
         } else if size == .medium {
             // 中卡拿掉「載具條碼」標題,只留圖片;去背背景填卡片底色。
             // 圖片大小以大卡為準,兩卡一致:同寬 (卡內寬)、同高 92。
@@ -2570,12 +2597,14 @@ struct NotesView: View {
         }
         // 按鈕列放導覽列 principal,進 2.2 公分單層玻璃裡,
         // 不再用 safeAreaInset 把按鈕列推到玻璃下方。
-        .creamPage(title: "時光手帳", buttonRow: true, hideTitle: true)
+        .creamPage(title: "時光手帳")
+        .safeAreaInset(edge: .top, spacing: 0) {
+            tabBar
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(Theme.cream.opacity(0.85))
+        }
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                tabBar
-                    .frame(width: 252)
-            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     switch tab {
@@ -6828,7 +6857,7 @@ struct ExpenseView: View {
     private var expenseCalendar: some View {
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: Date())
-        return VStack(spacing: 6) {
+        return VStack(spacing: 10) {
             HStack {
                 Text("浮動日曆・上下滑看前後月份")
                     .font(.caption2)
@@ -7348,11 +7377,12 @@ struct ShoppingListView: View {
             }
             .padding(.horizontal)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    Text("重複")
-                        .font(.footnote.bold())
-                        .foregroundStyle(Theme.pink)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("重複")
+                    .font(.footnote.bold())
+                    .foregroundStyle(Theme.pink)
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4),
+                          spacing: 8) {
                     ForEach(repeatOptions, id: \.self) { option in
                         Button {
                             selectedRepeat = option
@@ -7362,8 +7392,7 @@ struct ShoppingListView: View {
                                 .foregroundStyle(selectedRepeat == option ? Theme.buttonText : Theme.secondaryText)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.7)
-                                .padding(.horizontal, 14)
-                                .frame(minHeight: 44)
+                                .frame(maxWidth: .infinity, minHeight: 44)
                                 .background(selectedRepeat == option ? Theme.buttonFill : Theme.unselectedFill)
                                 .clipShape(Capsule())
                                 .overlay { Capsule().stroke(selectedRepeat == option ? Theme.buttonFill : Theme.secondaryBorder, lineWidth: 1.5) }
@@ -7371,8 +7400,8 @@ struct ShoppingListView: View {
                         }
                     }
                 }
-                .padding(.horizontal)
             }
+            .padding(.horizontal)
             .padding(.bottom, addError.isEmpty ? 12 : 4)
             if !addError.isEmpty {
                 Text(addError)
@@ -7575,11 +7604,24 @@ struct InventoryView: View {
         Group {
             if store.items.isEmpty {
                 VStack(spacing: 16) {
-                    Text("還沒有庫存紀錄，點右上角 + 新增")
+                    Spacer()
+                    Image(systemName: "shippingbox")
+                        .font(.system(size: 44))
+                        .foregroundStyle(Theme.muted)
+                    Text("還沒有庫存紀錄")
+                        .font(.headline)
                         .foregroundStyle(Theme.pink)
+                    Text("點下面按鈕新增第一樣，例如衛生紙、洗髮精。")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.muted)
+                        .multilineTextAlignment(.center)
+                    Button { showingEditor = true } label: {
+                        PinkButtonLabel(title: "新增庫存", systemImage: "plus")
+                    }
+                    .buttonStyle(.plain)
                     Spacer()
                 }
-                .padding(.top, 24)
+                .padding(.horizontal, 24)
             } else {
                 List {
                     ForEach(store.items) { item in
@@ -8182,7 +8224,7 @@ struct PeriodCycleInfo {
 struct PeriodPhaseRingView: View {
     let info: PeriodCycleInfo?
 
-    private let diameter: CGFloat = 300
+    private let diameter: CGFloat = 280
     private let lineWidth: CGFloat = 12
 
     var body: some View {
@@ -8325,8 +8367,8 @@ struct PeriodPhaseRingView: View {
     }
 
     private var legend: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3),
-                  spacing: 6) {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 2),
+                  spacing: 8) {
             ForEach(PeriodPhase.allCases, id: \.rawValue) { phase in
                 HStack(spacing: 5) {
                     Circle()
@@ -8337,7 +8379,7 @@ struct PeriodPhaseRingView: View {
                         }
                         .frame(width: 10, height: 10)
                     Text(phase.title)
-                        .font(.caption2)
+                        .font(.footnote)
                         .minimumScaleFactor(0.7)
                         .fontWeight(info?.phase == phase ? .bold : .regular)
                         .foregroundStyle(Theme.pink)
@@ -8388,8 +8430,8 @@ struct PeriodView: View {
                 PeriodPhaseRingView(info: info)
                     .listRowBackground(Theme.cream)
                     .listRowSeparator(.hidden)
-                    .listRowInsets(EdgeInsets(top: 8, leading: 16,
-                                              bottom: 4, trailing: 16))
+                    .listRowInsets(EdgeInsets(top: 16, leading: 16,
+                                              bottom: 8, trailing: 16))
             }
             Section {
                 PeriodCalendarView(
@@ -8573,7 +8615,7 @@ struct PeriodCalendarView: View {
 
         // 此日曆在 List 的一列裡:列內所有按鈕都必須加
         // .buttonStyle(.plain),否則 SwiftUI 把整列當一個按鈕。
-        VStack(spacing: 6) {
+        VStack(spacing: 10) {
             HStack {
                 Text("上下滑看前後月份")
                     .font(.caption2)

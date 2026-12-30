@@ -166,8 +166,20 @@ struct MilestonesView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 if store.items.isEmpty {
-                    Text("還沒有倒數紀念,點下面新增,例如生日、繳費日、旅行。")
-                        .foregroundStyle(Theme.muted)
+                    VStack(spacing: 14) {
+                        Image(systemName: "calendar.badge.heart")
+                            .font(.system(size: 44))
+                            .foregroundStyle(Theme.muted)
+                        Text("還沒有倒數紀念")
+                            .font(.headline)
+                            .foregroundStyle(Theme.pink)
+                        Text("點下面新增,例如生日、繳費日、旅行。")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.muted)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 60)
                 } else {
                     ForEach(sortedItems) { item in
                         Button { activeSheet = .edit(item) } label: {

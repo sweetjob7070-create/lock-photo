@@ -1313,22 +1313,60 @@ struct LockPromptModifier: ViewModifier {
         content
             .onAppear {
                 if store.shouldPrompt(for: feature) {
-                    showPrompt = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                        showPrompt = true
+                    }
                 }
             }
-            .alert(feature.displayName, isPresented: $showPrompt) {
-                Button("現在設定") {
-                    store.markPromptedThisSession(feature)
-                    pendingSetup = true
+            .overlay {
+                if showPrompt {
+                    ZStack {
+                        Color.black.opacity(0.5)
+                            .ignoresSafeArea()
+                        VStack(spacing: 14) {
+                            Text(feature.displayName)
+                                .font(.headline)
+                                .foregroundStyle(Theme.pink)
+                            Text("這個功能可以上鎖，要設定嗎？")
+                                .font(.subheadline)
+                                .foregroundStyle(Theme.text)
+                                .multilineTextAlignment(.center)
+                            Button("現在設定") {
+                                store.markPromptedThisSession(feature)
+                                pendingSetup = true
+                                showPrompt = false
+                            }
+                            .font(.subheadline.bold())
+                            .foregroundStyle(Theme.buttonText)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(Capsule().fill(Theme.buttonFill))
+                            .buttonStyle(.plain)
+                            Button("以後再說") {
+                                store.markPromptedThisSession(feature)
+                                showPrompt = false
+                            }
+                            .font(.subheadline.bold())
+                            .foregroundStyle(Theme.secondaryText)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .background(Capsule().fill(Theme.unselectedFill))
+                            .buttonStyle(.plain)
+                            Button("不要再問") {
+                                store.markNeverPrompt(feature)
+                                showPrompt = false
+                            }
+                            .font(.footnote)
+                            .foregroundStyle(Theme.muted)
+                            .frame(minHeight: 44)
+                            .buttonStyle(.plain)
+                        }
+                        .padding(22)
+                        .frame(maxWidth: 320)
+                        .background(Theme.card)
+                        .clipShape(RoundedRectangle(cornerRadius: 20))
+                        .shadow(color: .black.opacity(0.3), radius: 20, y: 8)
+                        .padding(.horizontal, 28)
+                    }
                 }
-                Button("以後再說", role: .cancel) {
-                    store.markPromptedThisSession(feature)
-                }
-                Button("不要再問", role: .destructive) {
-                    store.markNeverPrompt(feature)
-                }
-            } message: {
-                Text("這個功能可以上鎖，要設定嗎?")
             }
             .onChange(of: showPrompt) { _, isShowing in
                 if !isShowing, pendingSetup {

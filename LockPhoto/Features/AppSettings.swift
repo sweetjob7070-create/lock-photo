@@ -355,6 +355,7 @@ struct SettingsView: View {
                 aboutSection
             }
             .padding()
+            .padding(.bottom, 110)
         }
         .background(background.ignoresSafeArea())
         .navigationTitle("")
