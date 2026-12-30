@@ -102,6 +102,7 @@ workflows:
             app-store-connect bundle-ids capabilities "$RID" || true
           }
           ensure_id tw.naicha.noahark HealthKit "App Groups" "Sign In with Apple"
+          ensure_id tw.naicha.noahark "Push Notifications"
           ensure_id tw.naicha.noahark.widget "App Groups"
       - name: Set up signing
         script: |
@@ -172,6 +173,7 @@ workflows:
             app-store-connect bundle-ids capabilities "$RID" || true
           }
           ensure_id tw.naicha.noahark HealthKit "App Groups" "Sign In with Apple"
+          ensure_id tw.naicha.noahark "Push Notifications"
           ensure_id tw.naicha.noahark.widget "App Groups"
       - name: Set up distribution signing
         script: |

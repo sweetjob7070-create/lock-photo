@@ -31,6 +31,7 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         LSApplicationCategoryType: public.app-category.utilities
         NSSupportsLiveActivities: true
+        NSSupportsLiveActivitiesFrequentUpdates: true
         NSPhotoLibraryAddUsageDescription: 用來把產生的鎖定畫面桌布儲存到照片
         NSPhotoLibraryUsageDescription: 整理相簿與從照片加入圖片到日記，包括原況照片。照片留在你的相簿，App 不儲存不上傳
         NSFaceIDUsageDescription: 用 Face ID 解鎖日記
@@ -62,6 +63,7 @@ targets:
         com.apple.developer.healthkit: true
         com.apple.developer.applesignin:
           - Default
+        aps-environment: production
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: tw.naicha.noahark

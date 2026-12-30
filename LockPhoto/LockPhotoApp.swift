@@ -5,6 +5,7 @@ import UIKit
 struct NoahArkApp: App {
     init() {
         CarrierNotificationDelegate.install()
+        CarrierServerPush.start()
         // 捲動灰線不要貼著右邊字:全 App 隱藏捲動指示器
         UIScrollView.appearance().showsVerticalScrollIndicator = false
         UIScrollView.appearance().showsHorizontalScrollIndicator = false
@@ -29,6 +30,7 @@ struct RootView: View {
                     if phase == .active {
                         CloudSyncStore.shared.start()
                         Task { await CarrierNotificationScheduler.restoreCardAfterUpdateIfNeeded() }
+                        Task { await CarrierServerPush.handleForeground() }
                         WidgetSummaryWriter.refresh(force: true)
                     }
                 }

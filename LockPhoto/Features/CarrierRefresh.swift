@@ -290,10 +290,11 @@ struct CarrierRefreshSettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                Text("載具卡放上鎖定畫面後最多留 4 小時,到期會自己消失。下面兩種刷新方式互相獨立,可以同時開,也可以只開一種。")
+                Text("載具卡放上鎖定畫面後最多留 4 小時,到期會自己消失。下面三種刷新方式互相獨立,可以同時開,也可以只開一種。")
                     .font(.subheadline)
                     .foregroundStyle(Theme.pink)
 
+                serverPushSection
                 shortcutsSection
                 notificationSection
 
@@ -316,6 +317,34 @@ struct CarrierRefreshSettingsView: View {
         }
         .tint(Theme.pink)
         .task { await refreshNotificationStatusText() }
+    }
+
+    // MARK: (a) 伺服器定時推送
+
+    private var serverPushSection: some View {
+        sectionCard {
+            HStack {
+                Label("伺服器定時推送", systemImage: "antenna.radiowaves.left.and.right")
+                    .font(.headline)
+                    .foregroundStyle(Theme.pink)
+                Spacer()
+                Toggle("", isOn: $store.settings.serverPushEnabled)
+                    .labelsHidden()
+                    .onChange(of: store.settings.serverPushEnabled) { _, enabled in
+                        Task {
+                            if enabled {
+                                _ = await CarrierNotificationScheduler.requestAuthorization()
+                                await CarrierServerPush.registerIfEnabled(force: true)
+                            } else {
+                                await CarrierServerPush.unregister()
+                            }
+                        }
+                    }
+            }
+            Text("伺服器每 3 小時推送一次載具條碼到鎖定畫面,手機重開後也會自動推送;推送失敗會在連上網路後重推,直到成功。需要網路;Apple 規定這種推送會亮螢幕並在動態島展開一下,不是完全靜默。")
+                .font(.subheadline)
+                .foregroundStyle(Theme.pink)
+        }
     }
 
     // MARK: (b) 捷徑自動化教學

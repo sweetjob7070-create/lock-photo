@@ -136,19 +136,26 @@ struct GlassBarBackground: View {
 /// 系統 navigationBar 層,畫在這條玻璃上面,所以文字保持清晰。
 /// 不吃觸控,捲動與按鈕都不受影響。
 struct GlassTopBarOverlay: View {
-    /// 上方一整段玻璃高度(公分):沒按鈕列 2.2,有按鈕列 3.3,不分段。
-    var heightCM: CGFloat = 2.2
+    /// 上方一整段霧面玻璃:所有頁面都 2.2 公分(使用者定案,
+    /// 有按鈕列也一樣,個別頁之後再調),不分段。
+    static let heightCM: CGFloat = 2.2
+    static var heightPoints: CGFloat { heightCM * 58 }
     var body: some View {
-        GeometryReader { geo in
-            VStack(spacing: 0) {
-                GlassBarBackground()
-                    .frame(height: max(geo.safeAreaInsets.top + 54, heightCM * 58))
-                Spacer(minLength: 0)
-            }
+        VStack(spacing: 0) {
+            GlassBarBackground()
+                .frame(height: Self.heightPoints)
+            Spacer(minLength: 0)
         }
         .ignoresSafeArea(.container, edges: .top)
         .allowsHitTesting(false)
     }
+}
+
+/// 頁面左右滑切快捷頁的閘門:推入子頁(薪水計算/預算管理)時關閉,
+/// 滑回上一頁走系統返回,回到天天記帳,不誤切快捷頁。
+final class TabSwipeGate: ObservableObject {
+    static let shared = TabSwipeGate()
+    @Published var blocked = false
 }
 
 enum NoahHaptics {
@@ -367,12 +374,24 @@ extension View {
     /// 標題是自訂 principal item、頁面底色又是實色 cream,
     /// 內容捲到標題下不會透。overlay 玻璃條保證透出模糊,
     /// 且不吃觸控,標題/返回/右上按鈕仍在它上面清晰可按。
-    func topGlassBar(buttonRow: Bool = false) -> some View {
-        self
+    /// 上方留 2.2 公分:內容從 2.2 公分以下開始放(初始位置),
+    /// 往上捲時內容滑進霧面玻璃下方透出。buttonRow 參數保留相容,
+    /// 高度一律 2.2 公分。hasNavBar=false 用在首頁(無導覽列)。
+    func topGlassBar(buttonRow: Bool = false,
+                     hasNavBar: Bool = true) -> some View {
+        let safeTop = UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.keyWindow }
+            .first?.safeAreaInsets.top ?? 59
+        let reserved = safeTop + (hasNavBar ? 54 : 0)
+        let extra = max(0, GlassTopBarOverlay.heightPoints - reserved)
+        return self
             .glassScrollEdge()
             .toolbarBackground(.hidden, for: .navigationBar)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                Color.clear.frame(height: extra)
+            }
             .overlay(alignment: .top) {
-                GlassTopBarOverlay(heightCM: buttonRow ? 3.3 : 2.2)
+                GlassTopBarOverlay()
             }
     }
 
@@ -629,6 +648,9 @@ struct ContentView: View {
     @State private var showingAddCard = false
     @State private var stylingCard: HomeCardInstance?
     @State private var draggingCardID: UUID?
+    @ObservedObject private var tabSwipeGate = TabSwipeGate.shared
+    // 頁面左右滑時,底下快捷區玻璃泡泡跟著滑的位置(0...4 格)
+    @State private var swipeBubblePosition: CGFloat? = nil
 
     private func goToTab(_ tag: Int) {
         stackReset[tag, default: 0] += 1
@@ -658,14 +680,58 @@ struct ContentView: View {
         }
         .tint(Theme.pink)
         .background(Theme.cream.ignoresSafeArea())
+        // 頁面左右滑時底下快捷區跟著滑:玻璃泡泡依手指位移
+        // 在快捷格之間移動,放開切頁或彈回。原生列的放大鏡
+        // 無法用程式驅動,這顆泡泡是跟滑的視覺回饋。
+        .overlay(alignment: .bottom) {
+            if let position = swipeBubblePosition {
+                GeometryReader { geo in
+                    let slot = geo.size.width / 5
+                    Capsule()
+                        .fill(.ultraThinMaterial)
+                        .overlay {
+                            Capsule().stroke(Color.white.opacity(0.35),
+                                             lineWidth: 1)
+                        }
+                        .frame(width: slot * 0.92, height: 56)
+                        .position(x: slot * (position + 0.5),
+                                  y: geo.size.height - 52)
+                }
+                .allowsHitTesting(false)
+                .ignoresSafeArea(.container, edges: .bottom)
+            }
+        }
         // 頁面左右滑切換快捷列頁面:水平位移夠大且明顯大於垂直
-        // 才切,不擋上下滑與按鈕;從螢幕邊緣起滑不切 (保留返回手勢)。
+        // 才切,不擋上下滑與按鈕;從螢幕邊緣起滑不切 (保留返回手勢);
+        // 推入子頁(薪水/預算)時不切,滑回上一頁回天天記帳。
         .simultaneousGesture(
-            DragGesture(minimumDistance: 40)
+            DragGesture(minimumDistance: 24)
+                .onChanged { value in
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    guard !tabSwipeGate.blocked,
+                          abs(dx) > abs(dy) * 1.5,
+                          value.startLocation.x > 40 else {
+                        swipeBubblePosition = nil
+                        return
+                    }
+                    let tags = shortcutItems.map(\.tag)
+                    guard let index = tags.firstIndex(of: selectedTab)
+                    else { return }
+                    // 手指滑 160pt 約移動一格,泡泡跟著手指比例走
+                    let moved = CGFloat(index) - dx / 160
+                    swipeBubblePosition = min(max(moved, 0), 4)
+                }
                 .onEnded { value in
                     let dx = value.translation.width
                     let dy = value.translation.height
-                    guard abs(dx) > 90, abs(dx) > abs(dy) * 2,
+                    defer {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            swipeBubblePosition = nil
+                        }
+                    }
+                    guard !tabSwipeGate.blocked,
+                          abs(dx) > 90, abs(dx) > abs(dy) * 2,
                           value.startLocation.x > 40 else { return }
                     let tags = shortcutItems.map(\.tag)
                     guard let index = tags.firstIndex(of: selectedTab)
@@ -817,14 +883,13 @@ struct ContentView: View {
                         }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.top, 24)
                     .padding(.bottom, 24)
                 }
                 .glassScrollEdge()
             }
             .background(Theme.cream.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
-            .topGlassBar()
+            .topGlassBar(hasNavBar: false)
             .sheet(isPresented: $showingAddCard) {
                 AddHomeCardView { showingAddCard = false }
             }
@@ -6156,6 +6221,10 @@ struct ExpenseView: View {
     @State private var editingItem: ExpenseItem?
     @State private var selectedDay: Date?
     @State private var calendarResetToken = 0
+    // 薪水計算/預算管理用明確狀態導航:之前兩個 NavigationLink
+    // 放在 List 同一列,整列點擊被後一個連結吃掉,點薪水跳預算。
+    @State private var showingSalary = false
+    @State private var showingBudget = false
 
     private var sorted: [ExpenseItem] { store.items.sorted { $0.date > $1.date } }
 
@@ -6280,18 +6349,17 @@ struct ExpenseView: View {
     private var expenseHeader: some View {
         VStack(spacing: 12) {
             HStack(spacing: 12) {
-                NavigationLink {
-                    LockGateView(feature: .income) { IncomeHomeView() }
-                        .lockPrompt(for: .income)
-                } label: {
+                Button { showingSalary = true } label: {
                     expenseActionLabel(title: "薪水計算",
                                        systemImage: "banknote")
                 }
+                .buttonStyle(.plain)
 
-                NavigationLink { BudgetView() } label: {
+                Button { showingBudget = true } label: {
                     expenseActionLabel(title: "預算管理",
                                        systemImage: "chart.pie.fill")
                 }
+                .buttonStyle(.plain)
             }
             .padding(.horizontal)
             .padding(.top, 12)
@@ -6359,6 +6427,19 @@ struct ExpenseView: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .creamPage(title: "天天記帳")
+        .navigationDestination(isPresented: $showingSalary) {
+            LockGateView(feature: .income) { IncomeHomeView() }
+                .lockPrompt(for: .income)
+        }
+        .navigationDestination(isPresented: $showingBudget) {
+            BudgetView()
+        }
+        .onChange(of: showingSalary) { _, shown in
+            TabSwipeGate.shared.blocked = shown || showingBudget
+        }
+        .onChange(of: showingBudget) { _, shown in
+            TabSwipeGate.shared.blocked = shown || showingSalary
+        }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
