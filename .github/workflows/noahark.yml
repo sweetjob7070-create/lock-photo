@@ -1,4 +1,4 @@
-name: NoahArk UI test and signed IPA
+name: NoahArk signed IPA (all Mac runners)
 
 on:
   workflow_dispatch:
@@ -9,11 +9,22 @@ on:
 
 permissions:
   contents: read
+  actions: write
 
 jobs:
   signed:
-    name: Signed IPA (ad hoc)
-    runs-on: macos-26-intel
+    name: Signed IPA (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - macos-26
+          - macos-26-intel
+          - macos-15
+          - macos-15-intel
+          - macos-latest
+          - xcode-27
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     env:
       APP_STORE_CONNECT_KEY_IDENTIFIER: ${{ secrets.ASC_KEY_ID }}
@@ -43,6 +54,11 @@ jobs:
             mkdir -p "LockPhoto/Assets.xcassets/$n.imageset"
             base64 -D -i "$n.jpg.b64" -o "LockPhoto/Assets.xcassets/$n.imageset/$n.jpg"
           done
+      - name: Select newest Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$XCODE" ]; then sudo xcode-select -s "$XCODE/Contents/Developer"; fi
+          xcodebuild -version
       - name: Generate project and install signing tools
         run: |
           brew install xcodegen
@@ -71,8 +87,8 @@ jobs:
             echo "EOF" >> "$GITHUB_ENV"
           fi
           keychain initialize
-          app-store-connect fetch-signing-files tw.naicha.noahark --type IOS_APP_ADHOC --create --delete-stale-profiles
-          app-store-connect fetch-signing-files tw.naicha.noahark.widget --type IOS_APP_ADHOC --create --delete-stale-profiles
+          app-store-connect fetch-signing-files tw.naicha.noahark --type IOS_APP_ADHOC --create
+          app-store-connect fetch-signing-files tw.naicha.noahark.widget --type IOS_APP_ADHOC --create
           keychain add-certificates
           xcode-project use-profiles --project NoahArk.xcodeproj
       - name: Build signed IPA
@@ -87,6 +103,17 @@ jobs:
           shasum -a 256 NoahArk-signed.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: NoahArk-signed-ipa
+          name: NoahArk-signed-ipa-${{ matrix.runner }}
           path: NoahArk-signed.ipa
           if-no-files-found: error
+      - name: Cancel other runner jobs (first success wins)
+        if: success()
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?per_page=100" > /tmp/jobs.json
+          python3 -c "import json; d=json.load(open('/tmp/jobs.json')); me='Signed IPA (${{ matrix.runner }})'; print('\n'.join(str(j['id']) for j in d['jobs'] if j['name'] != me and j['status'] in ('queued','in_progress','waiting','pending','requested')))" > /tmp/other_jobs.txt
+          while read -r JOB_ID; do
+            [ -n "$JOB_ID" ] && gh api -X POST "repos/${{ github.repository }}/actions/jobs/$JOB_ID/cancel" || true
+          done < /tmp/other_jobs.txt
