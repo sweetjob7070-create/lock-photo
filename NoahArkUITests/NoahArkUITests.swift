@@ -42,7 +42,7 @@ final class NoahArkUITests: XCTestCase {
     }
 
     private func tapTab(_ title: String) {
-        let tab = app.buttons[title].firstMatch
+        let tab = app.tabBars.buttons[title].firstMatch
         XCTAssertTrue(tab.waitForExistence(timeout: 5), "快捷列找不到 \(title)")
         tab.tap()
         dismissHintIfNeeded()
@@ -86,7 +86,7 @@ final class NoahArkUITests: XCTestCase {
             screenshot("00-first-launch")
             start.tap()
         }
-        XCTAssertTrue(app.buttons["主頁"].firstMatch.waitForExistence(timeout: 5),
+        XCTAssertTrue(app.tabBars.buttons["主頁"].firstMatch.waitForExistence(timeout: 5),
                       "首頁快捷列沒出現")
         screenshot("01-home")
 
@@ -180,7 +180,7 @@ final class NoahArkUITests: XCTestCase {
         screenshot("30-after-page-swipe")
         // 切頁後仍在前景且快捷列還在
         XCTAssertEqual(app.state, .runningForeground)
-        XCTAssertTrue(app.buttons["主頁"].firstMatch.exists)
+        XCTAssertTrue(app.tabBars.buttons["主頁"].firstMatch.exists)
     }
 
     // MARK: - 逐頁逐按鈕爬行(2026-12-30 使用者要求)
