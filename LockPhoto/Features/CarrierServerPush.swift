@@ -40,6 +40,12 @@ enum CarrierServerPush {
     static func start() {
         guard !started else { return }
         started = true
+        if #available(iOS 17.2, *) { observePushToStartToken() }
+        startNetworkMonitor()
+    }
+
+    @available(iOS 17.2, *)
+    private static func observePushToStartToken() {
         Task {
             for await tokenData in Activity<LockImageAttributes>
                 .pushToStartTokenUpdates {
@@ -49,6 +55,9 @@ enum CarrierServerPush {
                 await registerIfEnabled()
             }
         }
+    }
+
+    private static func startNetworkMonitor() {
         monitor.pathUpdateHandler = { path in
             if path.status == .satisfied {
                 if wasOffline {
