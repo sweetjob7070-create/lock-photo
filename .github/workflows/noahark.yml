@@ -134,7 +134,7 @@ jobs:
           for runtime,devs in d.items():
               if 'iOS' not in runtime: continue
               for dev in devs:
-                  if dev.get('isAvailable') and 'iPhone' in dev['name']:
+                  if dev.get('isAvailable') and 'iPhone' in dev['name'] and 'Duo' not in dev['name'] and 'SE' not in dev['name']:
                       cands.append((runtime,dev['name'],dev['udid']))
           cands.sort(reverse=True)
           print(cands[0][2] if cands else '')
