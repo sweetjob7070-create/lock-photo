@@ -161,24 +161,35 @@ struct PageTitle: View {
 /// ultraThinMaterial 本身是霧面,再降到 0.3 不透明度,
 /// 下面的標題列按鈕和內容都看得清楚,不會被蓋住消失。
 /// 不加底線,上方一整段不分段。
+/// 上方玻璃捲動狀態:開始上滑隔離線消失,回原位回來。
+final class TopGlassState: ObservableObject {
+    static let shared = TopGlassState()
+    @Published var scrolled = false
+}
+
 struct GlassBarBackground: View {
+    @ObservedObject private var glassState = TopGlassState.shared
     var body: some View {
-        // 單層很透霧面;下緣用漸層遮罩淡出,不留硬邊線。
-        ZStack {
-            Theme.cream.opacity(0.35)
+        // 原生材質不調色:跟底下快捷列同材質,底色一樣時透色一樣。
+        // 下緣接縫漸層淡出,肉眼看不見;底部極細隔離線。
+        ZStack(alignment: .bottom) {
+            Rectangle().fill(.regularMaterial)
+                .mask {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black, location: 0),
+                            .init(color: .black, location: 0.92),
+                            .init(color: .clear, location: 1)
+                        ],
+                        startPoint: .top, endPoint: .bottom)
+                }
             Rectangle()
-                .fill(.ultraThinMaterial)
-                .opacity(0.55)
+                .fill(Theme.muted.opacity(0.45))
+                .frame(height: 0.5)
+                .opacity(glassState.scrolled ? 0 : 1)
+                .animation(.easeInOut(duration: 0.2),
+                           value: glassState.scrolled)
         }
-            .mask {
-                LinearGradient(
-                    stops: [
-                        .init(color: .black, location: 0),
-                        .init(color: .black, location: 0.86),
-                        .init(color: .clear, location: 1)
-                    ],
-                    startPoint: .top, endPoint: .bottom)
-            }
     }
 }
 
@@ -477,7 +488,8 @@ extension View {
     /// 往上捲時內容滑進霧面玻璃下方透出。buttonRow 參數保留相容,
     /// 高度一律 2.2 公分。hasNavBar=false 用在首頁(無導覽列)。
     func topGlassBar(buttonRow: Bool = false,
-                     hasNavBar: Bool = true) -> some View {
+                     hasNavBar: Bool = true,
+                     contentGap: CGFloat = 29) -> some View {
         // buttonRow 頁的按鈕列放在導覽列 principal 位置,
         // 直接進 2.2 公分單層玻璃裡,不另外加高玻璃;
         // 內容一律從玻璃下緣 + 28pt 開始。
@@ -486,7 +498,7 @@ extension View {
             .compactMap { ($0 as? UIWindowScene)?.keyWindow }
             .first?.safeAreaInsets.top ?? 59
         let reserved = safeTop + (hasNavBar ? 54 : 0)
-        let extra = max(0, GlassTopBarOverlay.heightPoints - reserved) + 29
+        let extra = max(0, GlassTopBarOverlay.heightPoints - reserved) + contentGap
         return self
             .glassScrollEdge()
             .toolbarBackground(.hidden, for: .navigationBar)
@@ -940,6 +952,24 @@ struct PageSwipeInstaller: UIViewRepresentable {
     }
 }
 
+struct Triangle: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.midX, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        path.closeSubpath()
+        return path
+    }
+}
+
+struct HomeScrollOffsetKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
 // MARK: - 目錄首頁
 
 struct ContentView: View {
@@ -957,7 +987,7 @@ struct ContentView: View {
     @State private var pushedFeature: HomeFeature?
     @ObservedObject private var tabSwipeGate = TabSwipeGate.shared
     // 頁面左右滑時,底下快捷區玻璃泡泡跟著滑的位置(0...4 格)
-    @State private var swipeBubblePosition: CGFloat? = nil
+    @State private var swipeDragOffset: CGFloat = 0
 
     private func goToTab(_ tag: Int) {
         // 左右滑切頁保留該頁狀態(推入頁/捲動位置),不重建堆疊。
@@ -993,43 +1023,40 @@ struct ContentView: View {
         .tint(Theme.pink)
         .scrollIndicators(.hidden)
         .background(Theme.cream.ignoresSafeArea())
-        // 頁面左右滑時底下快捷區跟著滑:玻璃泡泡依手指位移
-        // 在快捷格之間移動,放開切頁或彈回。原生列的放大鏡
-        // 無法用程式驅動,這顆泡泡是跟滑的視覺回饋。
-        .overlay(alignment: .bottom) {
-            if let position = swipeBubblePosition {
+        // 頁面左右滑像一張紙跟手指:旁邊頁同時露出,兩頁間直虛線。
+        // 咖色圈圈已刪,底下泡泡放開才跳(原生)。
+        .overlay {
+            if swipeDragOffset != 0 {
                 GeometryReader { geo in
-                    // 對齊原生列實際格子中心(量測值);量不到才用
-                    // 扣掉浮動列左右邊距的推算。不疊第二層 material。
-                    let centers = tabSwipeGate.tabButtonCenters
-                    let measured = centers.count >= 5
-                    let lower = min(max(Int(position.rounded(.down)), 0), 4)
-                    let upper = min(lower + 1, 4)
-                    let fraction = position - CGFloat(lower)
-                    let fallbackSlot = (geo.size.width - 40) / 5
-                    let x = measured
-                        ? centers[lower].x
-                            + (centers[upper].x - centers[lower].x) * fraction
-                        : 20 + fallbackSlot * (position + 0.5)
-                    let y = measured ? centers[lower].y
-                        : geo.size.height - 52
-                    let width = measured
-                        ? max(tabSwipeGate.tabButtonSize.width * 0.92, 44)
-                        : fallbackSlot * 0.92
-                    let height = measured
-                        ? max(tabSwipeGate.tabButtonSize.height, 44)
-                        : 56
-                    Capsule()
-                        .fill(Theme.buttonFill.opacity(0.18))
-                        .overlay {
-                            Capsule().stroke(Theme.buttonFill.opacity(0.45),
-                                             lineWidth: 1)
+                    let tags = shortcutItems.map(\.tag)
+                    let index = tags.firstIndex(of: selectedTab) ?? 0
+                    let neighbor = swipeDragOffset < 0 ? index + 1 : index - 1
+                    if tags.indices.contains(neighbor) {
+                        ZStack(alignment: .topLeading) {
+                            tabContent(tag: tags[neighbor])
+                                .frame(width: geo.size.width,
+                                       height: geo.size.height)
+                                .offset(x: (swipeDragOffset < 0
+                                            ? geo.size.width
+                                            : -geo.size.width)
+                                        + swipeDragOffset)
+                            // 兩頁間直虛線,同上方極細分隔線樣式
+                            Path { path in
+                                let x = swipeDragOffset < 0
+                                    ? geo.size.width + swipeDragOffset
+                                    : swipeDragOffset
+                                path.move(to: CGPoint(x: x, y: 0))
+                                path.addLine(to: CGPoint(
+                                    x: x, y: geo.size.height))
+                            }
+                            .stroke(Theme.muted.opacity(0.45),
+                                    style: StrokeStyle(lineWidth: 0.5,
+                                                       dash: [4, 4]))
                         }
-                        .frame(width: width, height: height)
-                        .position(x: x, y: y)
+                    }
                 }
                 .allowsHitTesting(false)
-                .ignoresSafeArea(.container, edges: .bottom)
+                .clipped()
             }
         }
         // 頁面左右滑切換快捷列頁面:水平位移夠大且明顯大於垂直
@@ -1039,25 +1066,21 @@ struct ContentView: View {
             PageSwipeInstaller(
                 onChanged: { dx, dy, startX in
                     guard !tabSwipeGate.blocked,
-                          abs(dx) > 24, abs(dx) > abs(dy) * 1.5,
+                          abs(dx) > 12, abs(dx) > abs(dy) * 1.5,
                           startX > 40 else {
-                        swipeBubblePosition = nil
+                        swipeDragOffset = 0
                         return
                     }
-                    let tags = shortcutItems.map(\.tag)
-                    guard let index = tags.firstIndex(of: selectedTab)
-                    else { return }
-                    let moved = CGFloat(index) - dx / 160
-                    swipeBubblePosition = min(max(moved, 0), 4)
+                    swipeDragOffset = dx
                 },
                 onEnded: { dx, dy, startX in
                     defer {
-                        withAnimation(.easeOut(duration: 0.2)) {
-                            swipeBubblePosition = nil
+                        withAnimation(.easeOut(duration: 0.25)) {
+                            swipeDragOffset = 0
                         }
                     }
                     guard !tabSwipeGate.blocked,
-                          abs(dx) > 90, abs(dx) > abs(dy) * 2,
+                          abs(dx) > 60, abs(dx) > abs(dy) * 2,
                           startX > 40 else { return }
                     let tags = shortcutItems.map(\.tag)
                     guard let index = tags.firstIndex(of: selectedTab)
@@ -1078,34 +1101,76 @@ struct ContentView: View {
             }
             .frame(width: 0, height: 0)
         )
-        .confirmationDialog(
-            "",
-            isPresented: Binding(get: { menuIndex != nil },
-                                 set: { if !$0 { menuIndex = nil } }),
-            titleVisibility: .hidden
-        ) {
+        // 長按選單:往上移不遮快捷列,箭頭指被更動格,
+        // 箭頭尖尖離快捷列上邊線 0.3cm (17.4pt)。
+        .overlay {
             if let menuIndex, shortcutItems.indices.contains(menuIndex) {
-                let item = shortcutItems[menuIndex]
-                if let shortcutIndex = item.shortcutIndex {
-                    ForEach(HomeFeature.allCases.filter {
-                            $0 != .settings
-                                && !homeConfig.shortcutFeatures.contains($0)
-                        }) { option in
-                        Button(option.title) {
-                            homeConfig.setShortcut(option, at: shortcutIndex)
-                            self.menuIndex = nil
+                GeometryReader { geo in
+                    let item = shortcutItems[menuIndex]
+                    let centers = tabSwipeGate.tabButtonCenters
+                    let centerX = centers.count >= 5
+                        ? centers[menuIndex].x
+                        : geo.size.width / 5 * (CGFloat(menuIndex) + 0.5)
+                    let barTop = centers.count >= 5
+                        ? centers[menuIndex].y
+                            - tabSwipeGate.tabButtonSize.height / 2
+                        : geo.size.height - 84
+                    ZStack {
+                        Color.black.opacity(0.25).ignoresSafeArea()
+                            .onTapGesture { self.menuIndex = nil }
+                        VStack(spacing: 0) {
+                            VStack(spacing: 0) {
+                                if let shortcutIndex = item.shortcutIndex {
+                                    ForEach(HomeFeature.allCases.filter {
+                                            $0 != .settings
+                                                && !homeConfig.shortcutFeatures.contains($0)
+                                        }) { option in
+                                        Button(option.title) {
+                                            homeConfig.setShortcut(
+                                                option, at: shortcutIndex)
+                                            self.menuIndex = nil
+                                        }
+                                        .frame(maxWidth: .infinity,
+                                               minHeight: 44)
+                                        .foregroundStyle(Theme.pink)
+                                    }
+                                } else if item.tag == 0 {
+                                    Button(homeConfig.homeShortcutCentered
+                                           ? "主頁移到最左邊" : "主頁移到中間") {
+                                        homeConfig.setHomeShortcutCentered(
+                                            !homeConfig.homeShortcutCentered)
+                                        self.menuIndex = nil
+                                    }
+                                    .frame(maxWidth: .infinity, minHeight: 44)
+                                    .foregroundStyle(Theme.pink)
+                                }
+                                Button("取消", role: .cancel) {
+                                    self.menuIndex = nil
+                                }
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .foregroundStyle(Theme.muted)
+                            }
+                            .frame(width: 220)
+                            .background(Theme.card)
+                            .clipShape(RoundedRectangle(cornerRadius: 16))
+                            .shadow(color: .black.opacity(0.25),
+                                    radius: 12, y: 4)
+                            // 箭頭指向被更動格
+                            Triangle()
+                                .fill(Theme.card)
+                                .frame(width: 18, height: 10)
                         }
-                    }
-                } else if item.tag == 0 {
-                    Button(homeConfig.homeShortcutCentered
-                           ? "主頁移到最左邊" : "主頁移到中間") {
-                        homeConfig.setHomeShortcutCentered(
-                            !homeConfig.homeShortcutCentered)
-                        self.menuIndex = nil
+                        .frame(maxWidth: .infinity, maxHeight: .infinity,
+                               alignment: .bottom)
+                        .padding(.bottom, max(0, geo.size.height - barTop)
+                                 + 17.4)
+                        .offset(x: min(max(centerX, 120),
+                                       geo.size.width - 120)
+                                - geo.size.width / 2)
                     }
                 }
+                .ignoresSafeArea(.container, edges: .bottom)
             }
-            Button("取消", role: .cancel) { menuIndex = nil }
         }
         .onAppear { WidgetSummaryWriter.refresh(force: true) }
         .onReceive(NotificationCenter.default.publisher(
@@ -1152,11 +1217,11 @@ struct ContentView: View {
     private var homeView: some View {
         NavigationStack {
             GeometryReader { geo in
-                let unit = max(1, (geo.size.width - 32 - 12) / 2)
+                let unit = max(1, (geo.size.width - 69.6 - 17.4) / 2) // 左右0.6cm,卡間0.3cm (58pt/cm)
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 17.4) {
                         ForEach(Array(homeRows.enumerated()), id: \.offset) { _, row in
-                            HStack(alignment: .top, spacing: 12) {
+                            HStack(alignment: .top, spacing: 17.4) {
                                 ForEach(row) { card in
                                     homeCardCell(card, unit: unit)
                                 }
@@ -1167,23 +1232,13 @@ struct ContentView: View {
                             }
                         }
                         if editingHome {
-                            // 兩列等寬,不用 fixedSize 硬擠一列
-                            // (窄螢幕/大字級會被擠出畫面)
                             LazyVGrid(
                                 columns: [GridItem(.flexible()),
                                           GridItem(.flexible())],
-                                spacing: 12
+                                spacing: 17.4
                             ) {
                                 Button { showingAddCard = true } label: {
                                     Label("加入", systemImage: "plus.circle.fill")
-                                        .lineLimit(1).minimumScaleFactor(0.7)
-                                        .font(.subheadline.bold()).foregroundStyle(Theme.pink)
-                                        .frame(maxWidth: .infinity, minHeight: 44)
-                                        .background(Capsule().fill(Theme.soft.opacity(0.6)))
-                                        .contentShape(Capsule())
-                                }.buttonStyle(.plain)
-                                Button { homeConfig.addSpacer() } label: {
-                                    Label("空位", systemImage: "square.dashed")
                                         .lineLimit(1).minimumScaleFactor(0.7)
                                         .font(.subheadline.bold()).foregroundStyle(Theme.pink)
                                         .frame(maxWidth: .infinity, minHeight: 44)
@@ -1198,37 +1253,32 @@ struct ContentView: View {
                                         .background(Capsule().fill(Theme.soft.opacity(0.6)))
                                         .contentShape(Capsule())
                                 }.buttonStyle(.plain)
-                                Button("完成") { withAnimation { editingHome = false } }
-                                    .lineLimit(1).minimumScaleFactor(0.7)
-                                    .font(.subheadline.bold()).foregroundStyle(Theme.buttonText)
-                                    .frame(maxWidth: .infinity, minHeight: 44)
-                                    .background(Capsule().fill(Theme.buttonFill))
-                                    .contentShape(Capsule())
-                                    .buttonStyle(.plain)
-                            }
-                        } else {
-                            HStack(spacing: 12) {
-                                Button { withAnimation { editingHome = true } } label: {
-                                    Label("編輯首頁", systemImage: "slider.horizontal.3")
-                                        .contentShape(Rectangle())
-                                        .lineLimit(1).minimumScaleFactor(0.7)
-                                        .font(.subheadline.bold()).foregroundStyle(Theme.pink)
-                                        .frame(width: unit, height: 44)
-                                        .background(Capsule().fill(Theme.soft.opacity(0.6)))
-                                }.buttonStyle(.plain)
-                                Spacer(minLength: 0)
                             }
                         }
                     }
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, 34.8)
                     .padding(.top, 0)
-                    .padding(.bottom, 110)
+                    .padding(.bottom, 52.2) // 最後卡離快捷列0.9cm
                 }
                 .glassScrollEdge()
+                .background(
+                    GeometryReader { scrollGeo in
+                        Color.clear.preference(
+                            key: HomeScrollOffsetKey.self,
+                            value: scrollGeo.frame(in: .named("homeScroll")).minY)
+                    })
+                .coordinateSpace(name: "homeScroll")
+                .onPreferenceChange(HomeScrollOffsetKey.self) { minY in
+                    TopGlassState.shared.scrolled = minY < -2
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if editingHome { withAnimation { editingHome = false } }
+                }
             }
             .background(Theme.cream.ignoresSafeArea())
             .toolbar(.hidden, for: .navigationBar)
-            .topGlassBar(hasNavBar: false)
+            .topGlassBar(hasNavBar: false, contentGap: 34.8)
             .navigationDestination(item: $pushedFeature) { feature in
                 destination(for: feature)
             }
@@ -1246,6 +1296,7 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(Theme.cream.ignoresSafeArea())
                 .presentationDetents([.height(340)])
+                .presentationBackground(Theme.cream)
             }
         }
         .tint(Theme.pink)
@@ -1265,7 +1316,7 @@ struct ContentView: View {
 
     @ViewBuilder
     private func homeCardCell(_ card: HomeCardInstance, unit: CGFloat) -> some View {
-        let width = max(1, card.layout.size.widthUnits == 2 ? unit * 2 + 12 : unit)
+        let width = max(1, card.layout.size.widthUnits == 2 ? unit * 2 + 17.4 : unit)
         if card.isSpacer {
             // 自訂空位:平常完全透明占格,編輯時顯示虛線框可拖可刪
             let spacer = Color.clear
@@ -1315,7 +1366,7 @@ struct ContentView: View {
                             .frame(width: width,
                                    height: card.layout.size == .tiny ? 48
                                        : (card.layout.size == .xlarge
-                                          ? 204 : 96))
+                                          ? 209.4 : 96))
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -1344,8 +1395,14 @@ struct ContentView: View {
                     .accessibilityLabel("進載具條碼")
                 })
         } else {
-            return AnyView(Button { openFeature(card.feature) } label: { base }
-                .buttonStyle(.plain))
+            return AnyView(Button { openFeature(card.feature) } label: {
+                    base.contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .simultaneousGesture(LongPressGesture(minimumDuration: 0.5)
+                    .onEnded { _ in
+                        withAnimation { editingHome = true }
+                    }))
         }
     }
 
@@ -1427,6 +1484,8 @@ struct ContentView: View {
             MilestonesView()
         case .subscriptions:
             SubscriptionsView()
+        case .beautify:
+            BeautifyToolsView()
         case .settings: SettingsView()
         }
     }
@@ -1453,7 +1512,7 @@ struct HomeFeatureCardView: View {
         switch effectiveLayout.size {
         case .tiny: return 48
         case .small, .medium: return 96
-        case .xlarge: return 204
+        case .xlarge: return 209.4
         }
     }
 
@@ -1818,6 +1877,8 @@ struct HomeFeatureCardView: View {
             let active = store.items.filter { !$0.isCancelled }
             if active.isEmpty { return ["還沒有訂閱"] }
             return ["當月 NT$ \(NoahMoney.safeInt(store.totalProrated(inMonthContaining: Date())))"]
+        case .beautify:
+            return ["鎖屏、動態島、桌布、圖示捷徑、提醒"]
         case .settings:
             return ["首頁、鎖定、備份"]
         }
@@ -2744,7 +2805,7 @@ struct NotesView: View {
             } else {
                 List {
                     ForEach(eventKit.reminders, id: \.calendarItemIdentifier) { reminder in
-                        HStack(alignment: .top, spacing: 12) {
+                        HStack(alignment: .top, spacing: 17.4) {
                             Button {
                                 Task { await eventKit.toggleReminder(reminder) }
                             } label: {

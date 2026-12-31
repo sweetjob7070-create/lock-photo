@@ -95,6 +95,7 @@ enum CarrierServerPush {
         guard !started else { return }
         started = true
         if #available(iOS 17.2, *) { observePushToStartToken() }
+        Task { @MainActor in LockCardService.observePushedCards() }
         startNetworkMonitor()
     }
 
@@ -149,6 +150,11 @@ enum CarrierServerPush {
         }
         if boot > 0 {
             UserDefaults.standard.set(boot, forKey: lastBootKey)
+        }
+        // 推送可能在背景放了新卡:去重只留一張,計時更新重新 4 小時。
+        await LockCardService.dedupePushedCards()
+        if LockCardService.hasVisibleCard {
+            CarrierNotificationScheduler.recordCardStarted()
         }
         // 回報伺服器:卡片目前在鎖定畫面上,這次推送算成功。
         // ack 失敗不跳狀態,下次回前景/排程會再回報,不嚇使用者。

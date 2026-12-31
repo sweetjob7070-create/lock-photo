@@ -132,6 +132,8 @@ async function sendPushToStart(token: string): Promise<{
       "attributes-type": "LockImageAttributes",
       attributes: { title: "鎖屏圖片" },
       "content-state": { updatedAt: now },
+      "dismissal-date": now + 4 * 60 * 60,
+      "stale-date": now + 4 * 60 * 60,
       // push-to-start 依 Apple 規定必須帶 alert,會亮螢幕/展開動態島
       alert: { title: "諾雅方舟", body: "載具條碼已顯示在鎖定畫面" },
     },

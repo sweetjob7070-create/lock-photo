@@ -24,6 +24,7 @@ enum HomeFeature: String, CaseIterable, Codable, Identifiable {
     case album
     case milestones
     case subscriptions
+    case beautify
     case settings
 
     var id: String { rawValue }
@@ -41,6 +42,7 @@ enum HomeFeature: String, CaseIterable, Codable, Identifiable {
         case .album: return "整理相簿"
         case .milestones: return "倒數紀念"
         case .subscriptions: return "訂閱管理"
+        case .beautify: return "美化小工具"
         case .settings: return "設定"
         }
     }
@@ -58,6 +60,7 @@ enum HomeFeature: String, CaseIterable, Codable, Identifiable {
         case .album: return "photo.stack.fill"
         case .milestones: return "hourglass"
         case .subscriptions: return "repeat.circle.fill"
+        case .beautify: return "wand.and.stars"
         case .settings: return "gearshape.fill"
         }
     }
@@ -76,6 +79,7 @@ enum HomeFeature: String, CaseIterable, Codable, Identifiable {
         case .album: return "整理相簿，找重複和截圖"
         case .milestones: return "紀念日與倒數"
         case .subscriptions: return "訂閱金額與扣款提醒"
+        case .beautify: return "鎖屏、動態島、桌布與圖示"
         case .settings: return "調整首頁和 App 設定"
         }
     }
@@ -746,6 +750,7 @@ struct HomeEditView: View {
     @AppStorage(HelpTextSettings.showAllKey) private var showAllHints = false
     @State private var hintDismissed = DimHelpHintSettings.hasSeenCurrentVersion("homeEdit")
     @State private var showingResetConfirmation = false
+    @State private var expandedFeatures: Set<HomeFeature> = []
 
     init(store: HomeConfigStore = .shared) {
         _store = ObservedObject(wrappedValue: store)
@@ -753,51 +758,74 @@ struct HomeEditView: View {
 
     var body: some View {
         List {
+            // 隱私遮蔽最上面 (2026-12-31 使用者定案)
             Section {
-                ForEach(store.orderedFeatures.filter { $0 != .settings }) { feature in
-                    HStack(spacing: 12) {
-                        HomeFeatureLabelView(
-                            feature: feature,
-                            showsSubtitle: showAllHints || !hintDismissed)
-                        Spacer()
-                        if feature.canHide {
-                            Toggle("", isOn: visibilityBinding(for: feature))
-                                .labelsHidden()
-                                .tint(Theme.buttonFill)
-                        } else {
-                            Text("固定顯示")
-                                .font(.caption)
-                                .foregroundStyle(Theme.pink.opacity(0.75))
-                        }
+                Toggle(isOn: periodCardBinding) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("在首頁遮蔽經期小卡").foregroundStyle(Theme.pink)
+                        Text("例如下次經期預計日期").font(.footnote)
+                            .foregroundStyle(Theme.pink.opacity(0.75))
                     }
-                    .listRowBackground(Theme.cream)
-                }
-                .onMove { source, destination in
-                    store.moveVisible(fromOffsets: source, toOffset: destination)
-                }
+                }.tint(Theme.buttonFill).listRowBackground(Theme.cream)
+                Toggle(isOn: balanceCardBinding) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("在首頁遮蔽結餘小卡").foregroundStyle(Theme.pink)
+                        Text("例如本月收支結餘").font(.footnote)
+                            .foregroundStyle(Theme.pink.opacity(0.75))
+                    }
+                }.tint(Theme.buttonFill).listRowBackground(Theme.cream)
             } header: {
-                Text("首頁顯示順序")
-                    .foregroundStyle(Theme.pink)
+                Text("隱私遮蔽").foregroundStyle(Theme.pink)
             } footer: {
-                Text("按住一列拖曳可以調整順序，自訂空位會留在原本位置。關掉開關只是把功能從首頁收起來，多張卡和大小樣式都會先收好，重新打開原樣放回，裡面的資料完全不會被刪掉。")
+                Text("經期和結餘是比較私人的資訊,預設遮蔽、不在首頁顯示數字。關掉遮蔽才會顯示,隨時可以再打開。")
                     .foregroundStyle(Theme.pink.opacity(0.75))
             }
 
             Section {
                 ForEach(store.orderedFeatures.filter { $0 != .settings }) { feature in
                     VStack(alignment: .leading, spacing: 8) {
-                        Label(feature.title, systemImage: feature.systemImage)
-                            .foregroundStyle(Theme.pink)
-                            .lineLimit(1)
-                        HomeCardStylePickerView(feature: feature)
-                    }
-                    .listRowBackground(Theme.cream)
+                        HStack(spacing: 12) {
+                            HomeFeatureLabelView(
+                                feature: feature,
+                                showsSubtitle: showAllHints || !hintDismissed)
+                            Spacer()
+                            if feature.canHide {
+                                Toggle("", isOn: visibilityBinding(for: feature))
+                                    .labelsHidden().tint(Theme.buttonFill)
+                            }
+                        }
+                        // 大小與樣式收在該功能列底下,按了才展開
+                        Button {
+                            withAnimation {
+                                if expandedFeatures.contains(feature) {
+                                    expandedFeatures.remove(feature)
+                                } else { expandedFeatures.insert(feature) }
+                            }
+                        } label: {
+                            HStack {
+                                Text("首頁卡片大小與樣式")
+                                    .font(.footnote.bold())
+                                Spacer()
+                                Image(systemName: expandedFeatures.contains(feature)
+                                      ? "chevron.up" : "chevron.down")
+                            }.foregroundStyle(Theme.pink).frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                        }.buttonStyle(.plain)
+                        if expandedFeatures.contains(feature) {
+                            HomeCardStylePickerView(feature: feature)
+                            Text("點小圖選大小與樣式:特小只顯示名稱,小=1格,中=2格寬,大=4格。")
+                                .font(.footnote)
+                                .foregroundStyle(Theme.pink.opacity(0.75))
+                        }
+                    }.listRowBackground(Theme.cream)
+                }
+                .onMove { source, destination in
+                    store.moveVisible(fromOffsets: source, toOffset: destination)
                 }
             } header: {
-                Text("首頁卡片大小與樣式")
-                    .foregroundStyle(Theme.pink)
+                Text("功能開關設定").foregroundStyle(Theme.pink)
             } footer: {
-                Text("點小圖選大小與樣式:特小只顯示名稱,小=1格,中=2格寬,大=4格。")
+                Text("按住一列拖曳可以調整順序,只動這裡的顯示順序,自訂空位會留在原本位置。關掉開關只是把功能從首頁收起來,多張卡和大小樣式都會先收好,重新打開原樣放回,裡面的資料完全不會被刪掉。")
                     .foregroundStyle(Theme.pink.opacity(0.75))
             }
 
@@ -805,68 +833,28 @@ struct HomeEditView: View {
                 Picker("主頁位置", selection: homePositionBinding) {
                     Text("最左邊").tag(false)
                     Text("中間").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .tint(Theme.buttonFill)
-                .listRowBackground(Theme.cream)
+                }.pickerStyle(.segmented).tint(Theme.buttonFill)
+                    .listRowBackground(Theme.cream)
                 ForEach(0..<3, id: \.self) { index in
                     Picker("快捷 \(index + 1)", selection: shortcutBinding(index)) {
                         ForEach(HomeFeature.allCases.filter { $0 != .settings }) { feature in
                             Label(feature.title, systemImage: feature.systemImage)
                                 .tag(feature)
                         }
-                    }
-                    .foregroundStyle(Theme.pink)
-                    .listRowBackground(Theme.cream)
+                    }.foregroundStyle(Theme.pink).listRowBackground(Theme.cream)
                 }
             } header: {
-                Text("底下快捷列")
-                    .foregroundStyle(Theme.pink)
+                Text("底下快捷列").foregroundStyle(Theme.pink)
             } footer: {
                 Text("最右邊固定是設定。主頁可以放最左邊或正中間,其餘三格在這裡自己選,長按底下快捷列也可以換。")
                     .foregroundStyle(Theme.pink.opacity(0.75))
             }
 
             Section {
-                Toggle(isOn: periodCardBinding) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("在首頁遮蔽經期小卡")
-                            .foregroundStyle(Theme.pink)
-                        Text("例如下次經期預計日期")
-                            .font(.footnote)
-                            .foregroundStyle(Theme.pink.opacity(0.75))
-                    }
-                }
-                .tint(Theme.buttonFill)
-                .listRowBackground(Theme.cream)
-
-                Toggle(isOn: balanceCardBinding) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("在首頁遮蔽結餘小卡")
-                            .foregroundStyle(Theme.pink)
-                        Text("例如本月收支結餘")
-                            .font(.footnote)
-                            .foregroundStyle(Theme.pink.opacity(0.75))
-                    }
-                }
-                .tint(Theme.buttonFill)
-                .listRowBackground(Theme.cream)
-            } header: {
-                Text("隱私遮蔽")
-                    .foregroundStyle(Theme.pink)
-            } footer: {
-                Text("經期和結餘是比較私人的資訊,預設遮蔽、不在首頁顯示數字。關掉遮蔽才會顯示,隨時可以再打開。")
-                    .foregroundStyle(Theme.pink.opacity(0.75))
-            }
-
-            Section {
-                Button {
-                    showingResetConfirmation = true
-                } label: {
+                Button { showingResetConfirmation = true } label: {
                     Label("回到預設順序與顯示", systemImage: "arrow.counterclockwise")
                         .foregroundStyle(Theme.pink)
-                }
-                .listRowBackground(Theme.cream)
+                }.listRowBackground(Theme.cream)
             }
         }
         .scrollContentBackground(.hidden)
@@ -886,12 +874,6 @@ struct HomeEditView: View {
         .creamPage(title: "首頁客製化")
         .dimHelpHint(id: "homeEdit",
             text: "開關決定功能出不出現在首頁,按住一列拖曳調整順序。關掉只是收起來,資料不會被刪掉。卡片大小與樣式點小圖選。")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                EditButton()
-                    .foregroundStyle(Theme.pink)
-            }
-        }
     }
 
     private func visibilityBinding(for feature: HomeFeature) -> Binding<Bool> {

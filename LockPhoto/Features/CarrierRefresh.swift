@@ -249,6 +249,19 @@ final class CarrierNotificationDelegate: NSObject, UNUserNotificationCenterDeleg
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
+        // 跳通知前先偵測:載具卡還在鎖定畫面就不跳,不在才跳。
+        let isCarrier = notification.request.identifier
+            == CarrierNotificationScheduler.requestIdentifier
+        if isCarrier {
+            Task { @MainActor in
+                if LockCardService.hasVisibleCard {
+                    completionHandler([])
+                } else {
+                    completionHandler([.banner, .sound, .list])
+                }
+            }
+            return
+        }
         completionHandler([.banner, .sound, .list])
     }
 
