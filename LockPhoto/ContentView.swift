@@ -167,14 +167,26 @@ final class TopGlassState: ObservableObject {
     @Published var scrolled = false
 }
 
+extension View {
+    /// 原生玻璃:iOS 26 glassEffect,舊版 regularMaterial。不調色。
+    @ViewBuilder func nativeTopGlass() -> some View {
+        if #available(iOS 26.0, *) {
+            self.glassEffect(.regular, in: Rectangle())
+        } else {
+            self.background(.regularMaterial)
+        }
+    }
+}
+
 struct GlassBarBackground: View {
     @ObservedObject private var glassState = TopGlassState.shared
     var body: some View {
         // 原生材質不調色:跟底下快捷列同材質,底色一樣時透色一樣。
         // 下緣接縫漸層淡出,肉眼看不見;底部極細隔離線。
         ZStack(alignment: .bottom) {
-            // 玻璃本體交給原生 navigationBar(toolbarBackground visible),
-            // 這裡不自己鋪霧面;只在下緣留接縫漸層蓋底色,肉眼看不見。
+            // 玻璃本體用原生 glassEffect(同下方快捷列原生玻璃,不調色,
+            // 底色一樣時透色一樣);蓋底色只蓋下緣接縫,不蓋玻璃。
+            Color.clear.nativeTopGlass()
             LinearGradient(
                 colors: [Theme.cream.opacity(0), Theme.cream],
                 startPoint: .top, endPoint: .bottom)
@@ -497,7 +509,7 @@ extension View {
         let extra = max(0, GlassTopBarOverlay.heightPoints - reserved) + contentGap
         return self
             .glassScrollEdge()
-            .toolbarBackground(.visible, for: .navigationBar) // 原生導覽列玻璃,不調色
+            .toolbarBackground(.hidden, for: .navigationBar) // 玻璃由原生 glassEffect overlay 提供
             .safeAreaInset(edge: .top, spacing: 0) {
                 Color.clear.frame(height: extra)
             }
@@ -1274,7 +1286,8 @@ struct ContentView: View {
             .background(Theme.cream.ignoresSafeArea())
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
-            .topGlassBar(hasNavBar: true, contentGap: 18)
+            .toolbar(.hidden, for: .navigationBar) // 主頁無空導覽列高度疊加
+            .topGlassBar(hasNavBar: false, contentGap: 18)
             .navigationDestination(item: $pushedFeature) { feature in
                 destination(for: feature)
             }
