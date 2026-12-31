@@ -173,16 +173,12 @@ struct GlassBarBackground: View {
         // 原生材質不調色:跟底下快捷列同材質,底色一樣時透色一樣。
         // 下緣接縫漸層淡出,肉眼看不見;底部極細隔離線。
         ZStack(alignment: .bottom) {
-            Rectangle().fill(.regularMaterial)
-                .mask {
-                    LinearGradient(
-                        stops: [
-                            .init(color: .black, location: 0),
-                            .init(color: .black, location: 0.92),
-                            .init(color: .clear, location: 1)
-                        ],
-                        startPoint: .top, endPoint: .bottom)
-                }
+            // 玻璃本體交給原生 navigationBar(toolbarBackground visible),
+            // 這裡不自己鋪霧面;只在下緣留接縫漸層蓋底色,肉眼看不見。
+            LinearGradient(
+                colors: [Theme.cream.opacity(0), Theme.cream],
+                startPoint: .top, endPoint: .bottom)
+                .frame(height: 10)
             Rectangle()
                 .fill(Theme.muted.opacity(0.45))
                 .frame(height: 0.5)
@@ -201,7 +197,7 @@ struct GlassTopBarOverlay: View {
     /// 上方一整段霧面玻璃:所有頁面都 2.2 公分(使用者定案,
     /// 有按鈕列也一樣,個別頁之後再調),不分段。
     static let heightCM: CGFloat = 2.2
-    static var heightPoints: CGFloat { heightCM * 58 }
+    static var heightPoints: CGFloat { heightCM * 60.4 } // 1cm=60.4pt(實量141x65mm),2.2cm=133pt
     var body: some View {
         VStack(spacing: 0) {
             GlassBarBackground()
@@ -489,7 +485,7 @@ extension View {
     /// 高度一律 2.2 公分。hasNavBar=false 用在首頁(無導覽列)。
     func topGlassBar(buttonRow: Bool = false,
                      hasNavBar: Bool = true,
-                     contentGap: CGFloat = 29) -> some View {
+                     contentGap: CGFloat = 18) -> some View {
         // buttonRow 頁的按鈕列放在導覽列 principal 位置,
         // 直接進 2.2 公分單層玻璃裡,不另外加高玻璃;
         // 內容一律從玻璃下緣 + 28pt 開始。
@@ -501,7 +497,7 @@ extension View {
         let extra = max(0, GlassTopBarOverlay.heightPoints - reserved) + contentGap
         return self
             .glassScrollEdge()
-            .toolbarBackground(.hidden, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar) // 原生導覽列玻璃,不調色
             .safeAreaInset(edge: .top, spacing: 0) {
                 Color.clear.frame(height: extra)
             }
@@ -680,8 +676,12 @@ struct DimHelpHintModifier: ViewModifier {
 /// 0.45 秒才回報格子位置(由左到右),用來跳更改快捷選單。
 struct TabBarLongPressInstaller: UIViewRepresentable {
     var onLongPress: (Int) -> Void
+    /// 原生 UIMenu 內容(主頁+中間三格);回傳 nil 不跳選單。
+    var menuProvider: (Int) -> UIMenu? = { _ in nil }
 
-    func makeCoordinator() -> Coordinator { Coordinator(onLongPress: onLongPress) }
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onLongPress: onLongPress, menuProvider: menuProvider)
+    }
 
     func makeUIView(context: Context) -> UIView {
         let view = UIView(frame: .zero)
@@ -692,15 +692,20 @@ struct TabBarLongPressInstaller: UIViewRepresentable {
 
     func updateUIView(_ view: UIView, context: Context) {
         context.coordinator.onLongPress = onLongPress
+        context.coordinator.menuProvider = menuProvider
         context.coordinator.attach(from: view)
     }
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var onLongPress: (Int) -> Void
+        var menuProvider: (Int) -> UIMenu?
         private weak var installedBar: UITabBar?
+        private var anchorButton: UIButton?
 
-        init(onLongPress: @escaping (Int) -> Void) {
+        init(onLongPress: @escaping (Int) -> Void,
+             menuProvider: @escaping (Int) -> UIMenu?) {
             self.onLongPress = onLongPress
+            self.menuProvider = menuProvider
         }
 
         func attach(from view: UIView) {
@@ -795,6 +800,25 @@ struct TabBarLongPressInstaller: UIViewRepresentable {
                 index = min(max(Int(x / slot), 0), 4)
             }
             onLongPress(index)
+            presentNativeMenu(index: index, bar: bar)
+        }
+
+        /// 原生 UIMenu:錨點固定在快捷列上方同一位置(四個選單
+        /// 跳出位置一樣),往上移不遮快捷列,箭頭不強求。
+        private func presentNativeMenu(index: Int, bar: UITabBar) {
+            guard let menu = menuProvider(index),
+                  let window = bar.window else { return }
+            anchorButton?.removeFromSuperview()
+            let barFrame = bar.convert(bar.bounds, to: window)
+            let button = UIButton(type: .system)
+            button.frame = CGRect(
+                x: window.bounds.midX - 22,
+                y: barFrame.minY - 64, width: 44, height: 44)
+            button.menu = menu
+            button.showsMenuAsPrimaryAction = true
+            window.addSubview(button)
+            anchorButton = button
+            button.sendActions(for: .touchUpInside)
         }
 
         func gestureRecognizer(
@@ -988,6 +1012,8 @@ struct ContentView: View {
     @ObservedObject private var tabSwipeGate = TabSwipeGate.shared
     // 頁面左右滑時,底下快捷區玻璃泡泡跟著滑的位置(0...4 格)
     @State private var swipeDragOffset: CGFloat = 0
+    // 從主頁卡片點進快捷功能頁的格子:左往右滑回主頁,不跳前一快捷頁。
+    @State private var homeOriginTab: Int? = nil
 
     private func goToTab(_ tag: Int) {
         // 左右滑切頁保留該頁狀態(推入頁/捲動位置),不重建堆疊。
@@ -1006,6 +1032,7 @@ struct ContentView: View {
                 if tag == selectedTab {
                     stackReset[tag, default: 0] += 1
                 } else {
+                    homeOriginTab = nil
                     selectedTab = tag
                 }
             }
@@ -1030,12 +1057,25 @@ struct ContentView: View {
                 GeometryReader { geo in
                     let tags = shortcutItems.map(\.tag)
                     let index = tags.firstIndex(of: selectedTab) ?? 0
-                    let neighbor = swipeDragOffset < 0 ? index + 1 : index - 1
+                    // 從主頁點進來的頁往右滑,旁邊露出的是主頁。
+                    let homeOrigin = swipeDragOffset > 0
+                        && homeOriginTab == selectedTab
+                    let neighbor = homeOrigin
+                        ? (tags.firstIndex(of: 0) ?? index - 1)
+                        : (swipeDragOffset < 0 ? index + 1 : index - 1)
                     if tags.indices.contains(neighbor) {
                         ZStack(alignment: .topLeading) {
+                            // 目前頁實心跟手指移,不透明不重疊。
+                            tabContent(tag: selectedTab)
+                                .frame(width: geo.size.width,
+                                       height: geo.size.height)
+                                .background(Theme.cream)
+                                .offset(x: swipeDragOffset)
+                            // 旁邊頁實心推過來,一張紙並排。
                             tabContent(tag: tags[neighbor])
                                 .frame(width: geo.size.width,
                                        height: geo.size.height)
+                                .background(Theme.cream)
                                 .offset(x: (swipeDragOffset < 0
                                             ? geo.size.width
                                             : -geo.size.width)
@@ -1082,96 +1122,54 @@ struct ContentView: View {
                     guard !tabSwipeGate.blocked,
                           abs(dx) > 60, abs(dx) > abs(dy) * 2,
                           startX > 40 else { return }
+                    if dx > 0, homeOriginTab == selectedTab {
+                        homeOriginTab = nil
+                        goToTab(0)
+                        return
+                    }
                     let tags = shortcutItems.map(\.tag)
                     guard let index = tags.firstIndex(of: selectedTab)
                     else { return }
                     let next = dx < 0 ? index + 1 : index - 1
                     guard tags.indices.contains(next) else { return }
+                    homeOriginTab = nil
                     goToTab(tags[next])
                 })
             .frame(width: 0, height: 0)
         )
         .background(
-            TabBarLongPressInstaller { index in
-                guard shortcutItems.indices.contains(index) else { return }
-                let item = shortcutItems[index]
-                if item.shortcutIndex != nil || item.tag == 0 {
-                    menuIndex = index
-                }
-            }
+            TabBarLongPressInstaller(
+                onLongPress: { _ in },
+                menuProvider: { index in
+                    guard shortcutItems.indices.contains(index)
+                    else { return nil }
+                    let item = shortcutItems[index]
+                    if let shortcutIndex = item.shortcutIndex {
+                        let actions = HomeFeature.allCases.filter {
+                            $0 != .settings
+                                && !homeConfig.shortcutFeatures.contains($0)
+                        }.map { option in
+                            UIAction(title: option.title) { _ in
+                                homeConfig.setShortcut(
+                                    option, at: shortcutIndex)
+                            }
+                        }
+                        return UIMenu(children: actions)
+                    }
+                    if item.tag == 0 {
+                        let title = homeConfig.homeShortcutCentered
+                            ? "主頁移到最左邊" : "主頁移到中間"
+                        return UIMenu(children: [
+                            UIAction(title: title) { _ in
+                                homeConfig.setHomeShortcutCentered(
+                                    !homeConfig.homeShortcutCentered)
+                            }
+                        ])
+                    }
+                    return nil
+                })
             .frame(width: 0, height: 0)
         )
-        // 長按選單:往上移不遮快捷列,箭頭指被更動格,
-        // 箭頭尖尖離快捷列上邊線 0.3cm (17.4pt)。
-        .overlay {
-            if let menuIndex, shortcutItems.indices.contains(menuIndex) {
-                GeometryReader { geo in
-                    let item = shortcutItems[menuIndex]
-                    let centers = tabSwipeGate.tabButtonCenters
-                    let centerX = centers.count >= 5
-                        ? centers[menuIndex].x
-                        : geo.size.width / 5 * (CGFloat(menuIndex) + 0.5)
-                    let barTop = centers.count >= 5
-                        ? centers[menuIndex].y
-                            - tabSwipeGate.tabButtonSize.height / 2
-                        : geo.size.height - 84
-                    ZStack {
-                        Color.black.opacity(0.25).ignoresSafeArea()
-                            .onTapGesture { self.menuIndex = nil }
-                        VStack(spacing: 0) {
-                            VStack(spacing: 0) {
-                                if let shortcutIndex = item.shortcutIndex {
-                                    ForEach(HomeFeature.allCases.filter {
-                                            $0 != .settings
-                                                && !homeConfig.shortcutFeatures.contains($0)
-                                        }) { option in
-                                        Button(option.title) {
-                                            homeConfig.setShortcut(
-                                                option, at: shortcutIndex)
-                                            self.menuIndex = nil
-                                        }
-                                        .frame(maxWidth: .infinity,
-                                               minHeight: 44)
-                                        .foregroundStyle(Theme.pink)
-                                    }
-                                } else if item.tag == 0 {
-                                    Button(homeConfig.homeShortcutCentered
-                                           ? "主頁移到最左邊" : "主頁移到中間") {
-                                        homeConfig.setHomeShortcutCentered(
-                                            !homeConfig.homeShortcutCentered)
-                                        self.menuIndex = nil
-                                    }
-                                    .frame(maxWidth: .infinity, minHeight: 44)
-                                    .foregroundStyle(Theme.pink)
-                                }
-                                Button("取消", role: .cancel) {
-                                    self.menuIndex = nil
-                                }
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                                .foregroundStyle(Theme.muted)
-                            }
-                            .frame(width: 220)
-                            .background(Theme.card)
-                            .clipShape(RoundedRectangle(cornerRadius: 16))
-                            .shadow(color: .black.opacity(0.25),
-                                    radius: 12, y: 4)
-                            // 箭頭指向被更動格
-                            Triangle()
-                                .fill(Theme.card)
-                                .frame(width: 18, height: 10)
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity,
-                               alignment: .bottom)
-                        .padding(.bottom, max(0, geo.size.height - barTop)
-                                 + 17.4)
-                        .offset(x: min(max(centerX, 120),
-                                       geo.size.width - 120)
-                                - geo.size.width / 2)
-                    }
-                }
-                .ignoresSafeArea(.container, edges: .bottom)
-            }
-        }
         .onAppear { WidgetSummaryWriter.refresh(force: true) }
         .onReceive(NotificationCenter.default.publisher(
             for: UserDefaults.didChangeNotification)) { _ in
@@ -1191,9 +1189,6 @@ struct ContentView: View {
             }
         }
     }
-
-    /// 長按選單對應的格子位置(原生列由左到右 0...4)。
-    @State private var menuIndex: Int? = nil
 
     /// 五格排法:主頁在最左 = 主頁、快捷1、快捷2、快捷3、設定
     /// 主頁在中間 = 快捷1、快捷2、主頁、快捷3、設定 (設定永遠最右)
@@ -1217,11 +1212,11 @@ struct ContentView: View {
     private var homeView: some View {
         NavigationStack {
             GeometryReader { geo in
-                let unit = max(1, (geo.size.width - 69.6 - 17.4) / 2) // 左右0.6cm,卡間0.3cm (58pt/cm)
+                let unit = max(1, (geo.size.width - 36 - 18) / 2) // 左右0.3cm=18pt,卡間0.3cm=18pt (60.4pt/cm)
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 17.4) {
+                    VStack(alignment: .leading, spacing: 18) {
                         ForEach(Array(homeRows.enumerated()), id: \.offset) { _, row in
-                            HStack(alignment: .top, spacing: 17.4) {
+                            HStack(alignment: .top, spacing: 18) {
                                 ForEach(row) { card in
                                     homeCardCell(card, unit: unit)
                                 }
@@ -1235,7 +1230,7 @@ struct ContentView: View {
                             LazyVGrid(
                                 columns: [GridItem(.flexible()),
                                           GridItem(.flexible())],
-                                spacing: 17.4
+                                spacing: 18
                             ) {
                                 Button { showingAddCard = true } label: {
                                     Label("加入", systemImage: "plus.circle.fill")
@@ -1256,9 +1251,9 @@ struct ContentView: View {
                             }
                         }
                     }
-                    .padding(.horizontal, 34.8)
+                    .padding(.horizontal, 18)
                     .padding(.top, 0)
-                    .padding(.bottom, 52.2) // 最後卡離快捷列0.9cm
+                    .padding(.bottom, 54) // 最後卡離快捷列0.9cm=54pt
                 }
                 .glassScrollEdge()
                 .background(
@@ -1277,8 +1272,9 @@ struct ContentView: View {
                 }
             }
             .background(Theme.cream.ignoresSafeArea())
-            .toolbar(.hidden, for: .navigationBar)
-            .topGlassBar(hasNavBar: false, contentGap: 34.8)
+            .navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
+            .topGlassBar(hasNavBar: true, contentGap: 18)
             .navigationDestination(item: $pushedFeature) { feature in
                 destination(for: feature)
             }
@@ -1316,7 +1312,7 @@ struct ContentView: View {
 
     @ViewBuilder
     private func homeCardCell(_ card: HomeCardInstance, unit: CGFloat) -> some View {
-        let width = max(1, card.layout.size.widthUnits == 2 ? unit * 2 + 17.4 : unit)
+        let width = max(1, card.layout.size.widthUnits == 2 ? unit * 2 + 18 : unit)
         if card.isSpacer {
             // 自訂空位:平常完全透明占格,編輯時顯示虛線框可拖可刪
             let spacer = Color.clear
@@ -1366,7 +1362,7 @@ struct ContentView: View {
                             .frame(width: width,
                                    height: card.layout.size == .tiny ? 48
                                        : (card.layout.size == .xlarge
-                                          ? 209.4 : 96))
+                                          ? 210 : 96))
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -1408,8 +1404,11 @@ struct ContentView: View {
 
     private func openFeature(_ feature: HomeFeature) {
         if feature == .settings {
+            homeOriginTab = 4
             goToTab(4)
         } else if let index = homeConfig.shortcutFeatures.firstIndex(of: feature) {
+            // 快捷列選中跟著變;記住從主頁來,滑回時回主頁。
+            homeOriginTab = index + 1
             goToTab(index + 1)
         } else {
             pushedFeature = feature
@@ -1512,7 +1511,7 @@ struct HomeFeatureCardView: View {
         switch effectiveLayout.size {
         case .tiny: return 48
         case .small, .medium: return 96
-        case .xlarge: return 209.4
+        case .xlarge: return 210
         }
     }
 
